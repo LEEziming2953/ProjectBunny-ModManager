@@ -108,7 +108,8 @@ public sealed class DownloadManagerService
                     file,
                     state.Settings.ResolvedPendingModsDirectory,
                     progress,
-                    taskItem.Token);
+                    taskItem.Token,
+                    threadCount: state.Settings.ResolvedDownloadThreadCount);
 
                 await Application.Current.Dispatcher.InvokeAsync(() =>
                 {

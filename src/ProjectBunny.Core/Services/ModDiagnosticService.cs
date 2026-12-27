@@ -47,7 +47,7 @@ public sealed class ModDiagnosticService
         var mod = allMods.FirstOrDefault(m => m.Id.Equals(modId, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException($"找不到 ID 为 {modId} 的 Mod。");
 
-        var iniPath = Path.GetFullPath(Path.Combine(game, mod.IncludePath));
+        var iniPath = D3dxIniParser.ResolveIncludePath(game, mod.IncludePath);
         var findings = new List<DiagnosticFinding>();
         if (!File.Exists(iniPath))
         {
@@ -224,7 +224,7 @@ public sealed class ModDiagnosticService
         var mod = allMods.FirstOrDefault(m => m.Id.Equals(modId, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException($"找不到 ID 为 {modId} 的 Mod。");
 
-        var iniPath = Path.GetFullPath(Path.Combine(game, mod.IncludePath));
+        var iniPath = D3dxIniParser.ResolveIncludePath(game, mod.IncludePath);
         if (!File.Exists(iniPath))
         {
             throw new InvalidOperationException($"找不到入口 INI：{mod.IncludePath}");

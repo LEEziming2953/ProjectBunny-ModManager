@@ -12,6 +12,12 @@ public sealed class GameLauncherService
     public const string DefaultDx12Argument = "-use-d3d12";
 
     private const int SwRestore = 9;
+    private readonly Func<IReadOnlyList<int>>? _runningPidsProvider;
+
+    public GameLauncherService(Func<IReadOnlyList<int>>? runningPidsProvider = null)
+    {
+        _runningPidsProvider = runningPidsProvider;
+    }
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -24,6 +30,11 @@ public sealed class GameLauncherService
 
     public IReadOnlyList<int> GetRunningGamePids()
     {
+        if (_runningPidsProvider is not null)
+        {
+            return _runningPidsProvider();
+        }
+
         var pids = new List<int>();
         foreach (var proc in Process.GetProcessesByName(GameProcessName))
         {

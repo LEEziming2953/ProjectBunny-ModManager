@@ -312,12 +312,15 @@ public sealed partial class ProfilesViewModel : ObservableObject
 
         try
         {
-            var modSvc = new Dx12ModService(characterCatalogPath: _state.Settings.CharacterCatalogPath, profileService: _profileService);
+            var modSvc = new Dx12ModService(
+                characterCatalogPath: _state.Settings.CharacterCatalogPath,
+                profileService: _profileService,
+                installedModsDirectory: _state.Settings.InstalledModsDirectory);
             var mods = modSvc.ListMods(gameDir).Where(m => m.IsV3PreSkin).ToList();
             var extractedCount = 0;
             foreach (var mod in mods)
             {
-                var iniPath = Path.Combine(gameDir, mod.IncludePath);
+                var iniPath = D3dxIniParser.ResolveIncludePath(gameDir, mod.IncludePath);
                 if (!File.Exists(iniPath)) continue;
                 var iniText = D3dxIniParser.DecodeUtf8(File.ReadAllBytes(iniPath));
                 // Skip mods already matching an existing skin profile so we don't overwrite curated data.

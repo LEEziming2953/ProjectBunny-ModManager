@@ -3303,6 +3303,14 @@ internal static class PreSkinChainBuilder
         return output;
     }
 
+    private static readonly Regex HlslStructuredBufferSrvRegex = new(
+        @"\bStructuredBuffer\s*<[^>]+>\s+\w+\s*:\s*register\s*\(\s*t(\d+)\s*\)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HlslRwFloatBufferUavRegex = new(
+        @"\bRWBuffer\s*<\s*float\s*>\s+\w+\s*:\s*register\s*\(\s*u(\d+)\s*\)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private static void PrecompileCallerBoundCopyBackMorphShaders(ModExecutionGraph meg)
     {
         var remainingMorphs = meg.ClassifiedShaders.Values
@@ -3316,6 +3324,9 @@ internal static class PreSkinChainBuilder
         }
 
         var hoistedMorphNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var morphUavSlotByShader = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var morphSectionIdxByShader = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var info in remainingMorphs)
         {
             var found = meg.FindSection(info.SectionName);
@@ -3349,35 +3360,252 @@ internal static class PreSkinChainBuilder
                 continue;
             }
 
-            var newStmts = new List<IniStmtNode>(found.Value.Section.Statements.Count);
+            // Inspect HLSL source for StructuredBuffer SRV slots and RWBuffer<float> UAV slot.
+            var structuredSrvSlots = new HashSet<int>();
+            int? uavFloatSlot = null;
+            var resolvedHlsl = meg.Vfs.ResolvePath(found.Value.Doc.BaseDirPosix, rawCsPath);
+            if (!string.IsNullOrEmpty(resolvedHlsl) && meg.Vfs.HasBytes(resolvedHlsl))
+            {
+                var hlslText = System.Text.Encoding.UTF8.GetString(meg.Vfs.ReadBytes(resolvedHlsl));
+                foreach (Match m in HlslStructuredBufferSrvRegex.Matches(hlslText))
+                {
+                    if (int.TryParse(m.Groups[1].Value, out var tSlot))
+                    {
+                        structuredSrvSlots.Add(tSlot);
+                    }
+                }
+                var uMatch = HlslRwFloatBufferUavRegex.Match(hlslText);
+                if (uMatch.Success && int.TryParse(uMatch.Groups[1].Value, out var uSlot))
+                {
+                    uavFloatSlot = uSlot;
+                }
+            }
+
+            var newStmts = new List<IniStmtNode>(found.Value.Section.Statements.Count + 1);
             foreach (var st in found.Value.Section.Statements)
             {
                 if (st is IniAssignmentStmt a && a.LeftTarget.Equals("cs", StringComparison.OrdinalIgnoreCase))
                 {
                     newStmts.Add(a with { RightRawValue = compiledRel, CleanTargetExpr = compiledRel });
                 }
+                else if (st is IniAssignmentStmt a2
+                         && a2.LeftTarget.StartsWith("cs-t", StringComparison.OrdinalIgnoreCase)
+                         && int.TryParse(a2.LeftTarget[4..], out var tSlot))
+                {
+                    var rhs = CleanResourceToken(a2.CleanTargetExpr ?? a2.RightRawValue) ?? (a2.CleanTargetExpr ?? a2.RightRawValue).Trim();
+                    if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                    {
+                        meg.RetainedExtraResourceNames.Add(rhs);
+                    }
+
+                    if (structuredSrvSlots.Contains(tSlot) && rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Upgrade `type = Buffer` to `type = StructuredBuffer` and drop DX11 `copy` modifier.
+                        if (meg.Resources.TryGetValue(rhs, out var srvNode)
+                            && srvNode.Properties.TryGetValue("type", out var tProp)
+                            && tProp.Equals("Buffer", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var updatedProps = new Dictionary<string, string>(srvNode.Properties, StringComparer.OrdinalIgnoreCase)
+                            {
+                                ["type"] = "StructuredBuffer"
+                            };
+                            meg.Resources[rhs] = srvNode with { Properties = updatedProps };
+                        }
+
+                        newStmts.Add(new IniAssignmentStmt(a2.LineNumber, a2.Phase, a2.LeftTarget, rhs, CleanTargetExpr: rhs));
+                    }
+                    else
+                    {
+                        newStmts.Add(st);
+                    }
+                }
                 else
                 {
-                    if (st is IniAssignmentStmt a2
-                        && a2.LeftTarget.StartsWith("cs-t", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var rhs = (a2.CleanTargetExpr ?? a2.RightRawValue).Trim();
-                        if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
-                        {
-                            meg.RetainedExtraResourceNames.Add(rhs);
-                        }
-                    }
                     newStmts.Add(st);
                 }
             }
 
+            morphSectionIdxByShader[info.SectionName] = meg.EmittedStandaloneMorphShaderSections.Count;
             meg.EmittedStandaloneMorphShaderSections.Add(found.Value.Section with { Statements = newStmts });
             hoistedMorphNames.Add(info.SectionName);
+            if (uavFloatSlot.HasValue)
+            {
+                morphUavSlotByShader[info.SectionName] = uavFloatSlot.Value;
+            }
         }
 
         if (hoistedMorphNames.Count > 0)
         {
             meg.RemoveSectionsWhere(s => s.Kind == IniSectionKind.CustomShader && hoistedMorphNames.Contains(s.Name));
+        }
+
+        if (morphUavSlotByShader.Count == 0)
+        {
+            return;
+        }
+
+        // Map helper CommandLists (e.g. `CommandListResizeModifier_*`) -> hoisted morph shader name.
+        var morphShaderByCaller = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var shaderName in morphUavSlotByShader.Keys)
+        {
+            morphShaderByCaller[shaderName] = shaderName;
+        }
+        foreach (var doc in meg.Documents)
+        {
+            foreach (var sec in doc.Sections.Where(s => s.Kind == IniSectionKind.CommandList))
+            {
+                foreach (var r in sec.Statements.OfType<IniRunStmt>())
+                {
+                    if (morphUavSlotByShader.ContainsKey(r.TargetSection))
+                    {
+                        morphShaderByCaller[sec.Name] = r.TargetSection;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Detect copy-back transform CommandLists:
+        //   cs-uN = copy <BasePosRes>
+        //   run = <MorphHelperOrShader>
+        //   <OutPosRes> = copy cs-uN
+        // Rewrite to DX12-native `generic_copy_f32_dx12.cso` -> direct `cs-uN = <OutPosRes>` on `RWBuffer<float>`.
+        var copyShadersToAdd = new List<IniSectionNode>();
+        foreach (var doc in meg.Documents)
+        {
+            for (var si = 0; si < doc.Sections.Count; si++)
+            {
+                var sec = doc.Sections[si];
+                if (sec.Kind != IniSectionKind.CommandList) continue;
+
+                string? basePosRes = null;
+                string? outPosRes = null;
+                string? runTarget = null;
+                string? morphShaderName = null;
+                int matchedUavSlot = -1;
+
+                foreach (var st in sec.Statements)
+                {
+                    if (st is IniAssignmentStmt a
+                        && a.LeftTarget.StartsWith("cs-u", StringComparison.OrdinalIgnoreCase)
+                        && int.TryParse(a.LeftTarget[4..], out var uSlot)
+                        && a.Modifier == IniBindModifier.Copy)
+                    {
+                        var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                        if (rhs.StartsWith("Resource", StringComparison.OrdinalIgnoreCase))
+                        {
+                            basePosRes = rhs;
+                            matchedUavSlot = uSlot;
+                        }
+                    }
+                    else if (st is IniRunStmt r && morphShaderByCaller.TryGetValue(r.TargetSection, out var mShader))
+                    {
+                        runTarget = r.TargetSection;
+                        morphShaderName = mShader;
+                    }
+                    else if (st is IniAssignmentStmt aOut
+                             && aOut.LeftTarget.StartsWith("Resource", StringComparison.OrdinalIgnoreCase)
+                             && aOut.Modifier == IniBindModifier.Copy)
+                    {
+                        var rhs = (aOut.CleanTargetExpr ?? aOut.RightRawValue).Trim();
+                        if (matchedUavSlot >= 0 && rhs.Equals($"cs-u{matchedUavSlot}", StringComparison.OrdinalIgnoreCase))
+                        {
+                            outPosRes = aOut.LeftTarget.Trim();
+                        }
+                    }
+                }
+
+                if (basePosRes is null || outPosRes is null || runTarget is null || morphShaderName is null)
+                {
+                    continue;
+                }
+                if (!morphUavSlotByShader.TryGetValue(morphShaderName, out var expectedUavSlot)
+                    || expectedUavSlot != matchedUavSlot)
+                {
+                    continue;
+                }
+                if (!meg.Resources.TryGetValue(basePosRes, out var baseNode)
+                    || !meg.Resources.TryGetValue(outPosRes, out var outNode)
+                    || baseNode.VfsByteLength < 40
+                    || baseNode.VfsByteLength % 40 != 0)
+                {
+                    continue;
+                }
+
+                var vertCount = (int)(baseNode.VfsByteLength / 40);
+                var floatCount = vertCount * 10;
+                var dispatch64 = (vertCount + 63) / 64;
+                var safeOut = Regex.Replace(outPosRes, @"[^A-Za-z0-9_]", "_");
+                var copyShaderName = $"CustomShader_V4_CopyPos_{safeOut}";
+
+                // 1. Bind `cs-u{slot} = {outPosRes}` directly inside the hoisted morph CustomShader (before Dispatch).
+                if (morphSectionIdxByShader.TryGetValue(morphShaderName, out var mIdx))
+                {
+                    var mSec = meg.EmittedStandaloneMorphShaderSections[mIdx];
+                    var mStmts = mSec.Statements.ToList();
+                    var uavBind = new IniAssignmentStmt(
+                        0, IniStmtPhase.Normal, $"cs-u{matchedUavSlot}", outPosRes, CleanTargetExpr: outPosRes);
+                    var dispatchIdx = mStmts.FindIndex(s =>
+                        s is IniAssignmentStmt da && da.LeftTarget.Equals("dispatch", StringComparison.OrdinalIgnoreCase));
+                    if (dispatchIdx >= 0) mStmts.Insert(dispatchIdx, uavBind);
+                    else mStmts.Add(uavBind);
+                    meg.EmittedStandaloneMorphShaderSections[mIdx] = mSec with { Statements = mStmts };
+                }
+
+                // 2. Emit `generic_copy_f32_dx12.cso` CustomShader seeding RWBuffer from BasePosRes.
+                copyShadersToAdd.Add(new IniSectionNode(
+                    copyShaderName,
+                    IniSectionKind.CustomShader,
+                    0, 0,
+                    [
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "cs", @"shaders\generic_copy_f32_dx12.cso", CleanTargetExpr: @"shaders\generic_copy_f32_dx12.cso"),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "cs-t0", basePosRes, CleanTargetExpr: basePosRes),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "cs-u0", outPosRes, CleanTargetExpr: outPosRes),
+                        new IniAssignmentStmt(0, IniStmtPhase.Normal, "dispatch", $"{dispatch64}, 1, 1", CleanTargetExpr: $"{dispatch64}, 1, 1")
+                    ]));
+
+                // 3. Rewrite `[TransformCmdListName]` to run CopyPos -> MorphHelper cleanly.
+                meg.ReplaceSectionStatements(sec.Name,
+                [
+                    new IniRunStmt(0, IniStmtPhase.Normal, copyShaderName),
+                    new IniRunStmt(0, IniStmtPhase.Normal, runTarget)
+                ]);
+
+                // 4. Configure `<BasePosRes>` as pure typed R32_FLOAT Buffer (no stride=40) and `<OutPosRes>` as RWBuffer<float>.
+                var newBaseProps = new Dictionary<string, string>(baseNode.Properties, StringComparer.OrdinalIgnoreCase)
+                {
+                    ["type"] = "Buffer",
+                    ["format"] = "DXGI_FORMAT_R32_FLOAT"
+                };
+                newBaseProps.Remove("stride");
+                meg.Resources[basePosRes] = baseNode with { Properties = newBaseProps };
+
+                var newOutProps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["type"] = "RWBuffer",
+                    ["format"] = "DXGI_FORMAT_R32_FLOAT",
+                    ["array"] = floatCount.ToString()
+                };
+                meg.Resources[outPosRes] = outNode with { Properties = newOutProps };
+
+                meg.RetainedExtraResourceNames.Add(basePosRes);
+                meg.RetainedExtraResourceNames.Add(outPosRes);
+                meg.CopyBackMorphTargetsByOutPos[outPosRes] = new V4CopyBackMorphTarget(
+                    outPosRes,
+                    basePosRes,
+                    sec.Name,
+                    copyShaderName,
+                    morphShaderName,
+                    matchedUavSlot,
+                    vertCount,
+                    floatCount,
+                    dispatch64);
+            }
+        }
+
+        if (copyShadersToAdd.Count > 0)
+        {
+            meg.EmittedStandaloneMorphShaderSections.AddRange(copyShadersToAdd);
         }
     }
 }

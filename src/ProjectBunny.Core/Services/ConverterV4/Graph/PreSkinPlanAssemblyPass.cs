@@ -140,6 +140,7 @@ internal static class PreSkinPlanAssemblyPass
 
             var assembledVariants = new List<AssembledPreSkinVariant>();
             var blendRenameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var copyBackTransformRuns = new List<string>();
             var maxVertexCount = 0;
             var sharedPosStride = 40;
 
@@ -353,6 +354,27 @@ internal static class PreSkinPlanAssemblyPass
                             dirtyClauses,
                             updatePrevLines);
                         skinInputPosName = morphPosName;
+                    }
+                }
+                else if (liveMorph is null
+                         && rawBlendStride != 4
+                         && meg.CopyBackMorphTargetsByOutPos.TryGetValue(vpair.PositionResource, out var cbMorph))
+                {
+                    // Caller-bound copy-back morph (e.g. LL ResizeSystem `RWBuffer<float>`):
+                    // wire skinning directly to the morphed RWBuffer<float> via typed `generic_lbs_skin_f32_dx12.cso`.
+                    restShaderFile = "generic_lbs_skin_f32_dx12.cso";
+                    skinInputPosName = cbMorph.OutPosResource;
+                    plan.RequiredGenericShaders.Add("generic_copy_f32_dx12.cso");
+                    plan.RequiredGenericShaders.Add("generic_lbs_skin_f32_dx12.cso");
+                    extraResources.Add(cbMorph.OutPosResource);
+                    extraResources.Add(cbMorph.BasePosResource);
+                    extraCallables.Add(cbMorph.TransformCmdListName);
+                    extraCallables.Add(cbMorph.CopyShaderName);
+                    extraCallables.Add(cbMorph.MorphShaderName);
+                    var runLine = $"run = {cbMorph.TransformCmdListName}";
+                    if (!copyBackTransformRuns.Contains(runLine, StringComparer.OrdinalIgnoreCase))
+                    {
+                        copyBackTransformRuns.Add(runLine);
                     }
                 }
 
@@ -751,7 +773,7 @@ internal static class PreSkinPlanAssemblyPass
                 postSkinMorphSpec,
                 boneRewriteSpec,
                 vbStreamSpec,
-                SkeletonCaptureInjections: [],
+                SkeletonCaptureInjections: copyBackTransformRuns,
                 ExtraPreSkinRunLines: []);
 
             assembledByKey[preSkinKey] = assembled;

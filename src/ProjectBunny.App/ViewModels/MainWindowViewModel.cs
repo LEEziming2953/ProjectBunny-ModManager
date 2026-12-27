@@ -643,7 +643,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 _latestUpdateResult,
                 settings.ResolvedProxyMode,
                 settings.HttpProxy,
-                progress);
+                progress,
+                downloadThreadCount: settings.ResolvedDownloadThreadCount);
 
             AppUpdateService.LaunchExternalUpdater(
                 sourcePayloadDir: staged.PayloadDirectory,

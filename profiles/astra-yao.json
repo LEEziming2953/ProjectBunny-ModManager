@@ -227,7 +227,8 @@
             "f8b92870",
             "b72fadfc",
             "f1e37ebf",
-            "645d075e"
+            "645d075e",
+            "ee3c305a"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
@@ -310,7 +311,8 @@
             "f07cc0f8",
             "b3e27d5f",
             "3a075278",
-            "404d147a"
+            "404d147a",
+            "9879faf3"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,
@@ -494,10 +496,21 @@
             "44b34b94",
             "d6d5743e",
             "5f305b19",
-            "d33e7efd"
+            "d33e7efd",
+            "b8a9ba2e"
           ],
           "textureSlotMap": null,
-          "knownDx11TextureHashes": null,
+          "knownDx11TextureHashes": {
+            "ps-t3": [
+              "b5a20274"
+            ],
+            "ps-t5": [
+              "57c44e60"
+            ],
+            "ps-t6": [
+              "fdb82c44"
+            ]
+          },
           "knownDx12IbHashes": [
             "cac2acb6"
           ],
@@ -694,7 +707,8 @@
             "8ba0b335",
             "02459c12",
             "f5698805",
-            "f8b92870"
+            "f8b92870",
+            "ee3c305a"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
@@ -771,7 +785,8 @@
             "f07cc0f8",
             "b3e27d5f",
             "3a075278",
-            "404d147a"
+            "404d147a",
+            "9879faf3"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
@@ -991,7 +1006,8 @@
             "44b34b94",
             "d6d5743e",
             "5f305b19",
-            "d33e7efd"
+            "d33e7efd",
+            "b8a9ba2e"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {
@@ -1001,7 +1017,8 @@
             ],
             "ps-t3": [
               "e1194795",
-              "a0de270c"
+              "a0de270c",
+              "b5a20274"
             ],
             "ps-t4": [
               "d474ded8",
@@ -1011,11 +1028,13 @@
             ],
             "ps-t5": [
               "037f0b81",
-              "e0ade02c"
+              "e0ade02c",
+              "57c44e60"
             ],
             "ps-t6": [
               "a90369a5",
-              "4ad18208"
+              "4ad18208",
+              "fdb82c44"
             ]
           },
           "knownDx12IbHashes": [

@@ -82,7 +82,8 @@ public partial class MainWindow : FluentWindow
             var gameDir = _state.Settings.GameDirectory;
             if (!string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir))
             {
-                await Task.Run(() => Dx12ModService.SanitizeInstalledModsSharedQuadSkips(gameDir));
+                var customModsDir = _state.Settings.InstalledModsDirectory;
+                await Task.Run(() => Dx12ModService.SanitizeInstalledModsSharedQuadSkips(gameDir, customModsDir));
             }
             await ForceSyncBundledRuntimeOnStartupAsync();
             await HandlePostUpgradeCompanionSyncAsync();

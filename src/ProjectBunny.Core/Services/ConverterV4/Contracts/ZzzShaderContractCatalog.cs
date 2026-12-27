@@ -23,11 +23,21 @@ public static class ZzzShaderContractCatalog
     public static IReadOnlyList<ZzzShaderFilterContract> CharacterMainColorShaders { get; } =
     [
         new("ShaderOverride_PS_CharColor_36b2c3", "36b2c3c37e57ca47", FilterCharMainColor),
-        new("ShaderOverride_PS_CharColor_bfff78", "bfff786484e2c872", FilterCharMainColor)
+        new("ShaderOverride_PS_CharColor_bfff78", "bfff786484e2c872", FilterCharMainColor),
+        new("ShaderOverride_PS_CharColor_32b7f5", "32b7f5e35fa1f857", FilterCharMainColor),
+        new("ShaderOverride_PS_CharColor_1c472e", "1c472eb14974c127", FilterCharMainColor),
+        new("ShaderOverride_PS_CharColor_76cdc9", "76cdc9a0f188b4e0", FilterCharMainColor)
     ];
 
     public static ZzzShaderFilterContract CharacterOutlineShader { get; } =
         new("ShaderOverride_PS_CharOutline", "6ca74992200d35ca", FilterCharOutline);
+
+    public static IReadOnlyList<ZzzShaderFilterContract> CharacterOutlineShaders { get; } =
+    [
+        CharacterOutlineShader,
+        new("ShaderOverride_PS_CharOutline_1535d3", "1535d3f1a8b3e11f", FilterCharOutline),
+        new("ShaderOverride_PS_CharOutline_fbbfc8", "fbbfc85f9f7cf461", FilterCharOutline)
+    ];
 
     public static IReadOnlyList<ZzzShaderFilterContract> OverworldFaceColorShaders { get; } =
     [

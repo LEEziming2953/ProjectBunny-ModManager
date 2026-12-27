@@ -107,6 +107,9 @@
     <sys:String x:Key="Loc_GameDirLabel">Zenless Zone Zero Game Folder (contains ZenlessZoneZero.exe, d3d12.dll, d3dx.ini)</sys:String>
     <sys:String x:Key="Loc_GameDirPlaceholder">e.g. D:\ZenlessZoneZero Game</sys:String>
     <sys:String x:Key="Loc_BrowseBtn">Browse…</sys:String>
+    <sys:String x:Key="Loc_ResetDefaultBtn">Reset Default</sys:String>
+    <sys:String x:Key="Loc_InstalledModsDirLabel">Installed Mods Folder (leave blank to use &lt;Game&gt;\DX12ModManager\mods)</sys:String>
+    <sys:String x:Key="Loc_InstalledModsDirPlaceholder">Default: &lt;Game Folder&gt;\DX12ModManager\mods</sys:String>
     <sys:String x:Key="Loc_PendingDirLabel">PendingMods Staging Directory (ASCII path for downloads &amp; AI porting)</sys:String>
     <sys:String x:Key="Loc_PendingDirPlaceholder">e.g. D:\ZZZ-Mods\PendingMods</sys:String>
     <sys:String x:Key="Loc_LaunchArgsLabel">Extra Launch Arguments (optional, e.g. -popupwindow; DX12 flag is managed by the switch)</sys:String>
@@ -168,6 +171,7 @@
     <sys:String x:Key="Loc_DefaultSortLabel">Default Sort</sys:String>
     <sys:String x:Key="Loc_HttpProxyLabel">HTTP Proxy (leave blank for system proxy, e.g. http://127.0.0.1:7890)</sys:String>
     <sys:String x:Key="Loc_ProxyModeLabel">Network Proxy Mode (Auto-detect by default)</sys:String>
+    <sys:String x:Key="Loc_DownloadThreadsLabel">Download Threads</sys:String>
     <sys:String x:Key="Loc_CustomProxyLabel">Custom Proxy (http://, socks5://, or host:port)</sys:String>
     <sys:String x:Key="Loc_DetectProxyBtn">Re-detect</sys:String>
     <sys:String x:Key="Loc_TestProxyBtn">Test</sys:String>

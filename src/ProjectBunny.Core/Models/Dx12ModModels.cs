@@ -40,6 +40,15 @@ public sealed record ModOperationResult(
     string? InstalledModId = null
 );
 
+public sealed record ModMigrationResult(
+    bool Success,
+    int MigratedCount,
+    int SkippedCount,
+    int UpdatedIncludeCount,
+    string Message,
+    IReadOnlyList<string>? Warnings = null
+);
+
 public enum RuntimeDllKind
 {
     Missing,

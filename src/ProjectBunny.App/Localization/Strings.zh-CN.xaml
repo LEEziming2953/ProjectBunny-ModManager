@@ -107,6 +107,9 @@
     <sys:String x:Key="Loc_GameDirLabel">《绝区零》游戏目录（需含 ZenlessZoneZero.exe、d3d12.dll、d3dx.ini）</sys:String>
     <sys:String x:Key="Loc_GameDirPlaceholder">例如 D:\ZenlessZoneZero Game</sys:String>
     <sys:String x:Key="Loc_BrowseBtn">浏览…</sys:String>
+    <sys:String x:Key="Loc_ResetDefaultBtn">恢复默认</sys:String>
+    <sys:String x:Key="Loc_InstalledModsDirLabel">已安装 Mod 存储目录（留空则默认放在游戏目录\DX12ModManager\mods）</sys:String>
+    <sys:String x:Key="Loc_InstalledModsDirPlaceholder">留空使用默认：&lt;游戏目录&gt;\DX12ModManager\mods</sys:String>
     <sys:String x:Key="Loc_PendingDirLabel">PendingMods 待转换目录（英文路径，供下载暂存与 AI 转换）</sys:String>
     <sys:String x:Key="Loc_PendingDirPlaceholder">例如 D:\ZZZ-Mods\PendingMods</sys:String>
     <sys:String x:Key="Loc_LaunchArgsLabel">游戏启动附加参数（可选，例如 -popupwindow；DX12 参数已由右侧开关自动附带）</sys:String>
@@ -168,6 +171,7 @@
     <sys:String x:Key="Loc_DefaultSortLabel">默认排序方式</sys:String>
     <sys:String x:Key="Loc_HttpProxyLabel">HTTP 代理地址（留空跟随系统，示例：http://127.0.0.1:7890）</sys:String>
     <sys:String x:Key="Loc_ProxyModeLabel">网络代理模式（默认自动检测系统代理）</sys:String>
+    <sys:String x:Key="Loc_DownloadThreadsLabel">多线程下载并发数</sys:String>
     <sys:String x:Key="Loc_CustomProxyLabel">手动代理地址（支持 http://、socks5:// 或 ip:port）</sys:String>
     <sys:String x:Key="Loc_DetectProxyBtn">重新检测</sys:String>
     <sys:String x:Key="Loc_TestProxyBtn">测试连接</sys:String>

@@ -25,6 +25,33 @@
                         <ui:Button Grid.Column="1" Content="{DynamicResource Loc_BrowseBtn}" Icon="{ui:SymbolIcon FolderOpen24}" Command="{Binding BrowseGameDirCommand}" />
                     </Grid>
 
+                    <TextBlock Text="{DynamicResource Loc_InstalledModsDirLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBox
+                            Grid.Column="0"
+                            Text="{Binding InstalledModsDirectory, UpdateSourceTrigger=LostFocus}"
+                            PlaceholderText="{DynamicResource Loc_InstalledModsDirPlaceholder}"
+                            LostFocus="InstalledModsDirBox_LostFocus"
+                            Margin="0,0,8,0" />
+                        <ui:Button
+                            Grid.Column="1"
+                            Content="{DynamicResource Loc_BrowseBtn}"
+                            Icon="{ui:SymbolIcon FolderOpen24}"
+                            Command="{Binding BrowseInstalledModsDirCommand}"
+                            Margin="0,0,8,0" />
+                        <ui:Button
+                            Grid.Column="2"
+                            Content="{DynamicResource Loc_ResetDefaultBtn}"
+                            Icon="{ui:SymbolIcon ArrowCounterclockwise24}"
+                            Command="{Binding ResetInstalledModsDirCommand}"
+                            IsEnabled="{Binding HasCustomInstalledModsDirectory}" />
+                    </Grid>
+
                     <TextBlock Text="{DynamicResource Loc_PendingDirLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
                     <Grid Margin="0,0,0,12">
                         <Grid.ColumnDefinitions>
@@ -320,7 +347,8 @@
 
                     <Grid Margin="0,0,0,8">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="260" />
+                            <ColumnDefinition Width="220" />
+                            <ColumnDefinition Width="170" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
@@ -329,10 +357,14 @@
                             <ComboBox ItemsSource="{Binding ProxyModeOptions}" SelectedItem="{Binding SelectedProxyModeOption}" DisplayMemberPath="Label" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                            <TextBlock Text="{DynamicResource Loc_DownloadThreadsLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
+                            <ComboBox ItemsSource="{Binding DownloadThreadOptions}" SelectedItem="{Binding SelectedDownloadThreadOption}" DisplayMemberPath="Label" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Margin="0,0,12,0">
                             <TextBlock Text="{DynamicResource Loc_CustomProxyLabel}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,4" />
                             <ui:TextBox Text="{Binding HttpProxy, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding IsCustomProxyEnabled}" PlaceholderText="http://127.0.0.1:7890" />
                         </StackPanel>
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Bottom">
+                        <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Bottom">
                             <ui:Button Content="{DynamicResource Loc_DetectProxyBtn}" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding DetectSystemProxyCommand}" Margin="0,0,8,0" />
                             <ui:Button Content="{DynamicResource Loc_TestProxyBtn}" Icon="{ui:SymbolIcon Globe24}" Command="{Binding TestProxyConnectivityCommand}" />
                         </StackPanel>

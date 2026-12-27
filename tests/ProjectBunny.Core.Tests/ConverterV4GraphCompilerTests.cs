@@ -7172,6 +7172,545 @@ public sealed class ConverterV4GraphCompilerTests
         }
     }
 
+    [Fact]
+    public void V4Converter_SplitsHybridSo0Borrow_WhenProducerHasDrawlessIbStubAndMidSectionBorrowedVb1()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pb-v4-orphie-hybrid-" + Guid.NewGuid().ToString("N"));
+        var srcDir = Path.Combine(tempRoot, "OrphieMod");
+        var outDir = Path.Combine(tempRoot, "out");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            var bufDir = Path.Combine(srcDir, "Buffer");
+            Directory.CreateDirectory(bufDir);
+            File.WriteAllBytes(Path.Combine(bufDir, "80017921-Position.buf"), new byte[12 * 40]);
+            File.WriteAllBytes(Path.Combine(bufDir, "80017921-Blend.buf"), new byte[12 * 32]);
+            File.WriteAllBytes(Path.Combine(bufDir, "80017921-Texcoord.buf"), new byte[12 * 20]);
+            var ibOwn = new byte[12];
+            BitConverter.GetBytes(0u).CopyTo(ibOwn, 0);
+            BitConverter.GetBytes(1u).CopyTo(ibOwn, 4);
+            BitConverter.GetBytes(2u).CopyTo(ibOwn, 8);
+            File.WriteAllBytes(Path.Combine(bufDir, "80017921-Component1.buf"), ibOwn);
+
+            File.WriteAllBytes(Path.Combine(bufDir, "a5eac582-Position.buf"), new byte[16 * 40]);
+            File.WriteAllBytes(Path.Combine(bufDir, "a5eac582-Blend.buf"), new byte[16 * 32]);
+            File.WriteAllBytes(Path.Combine(bufDir, "a5eac582-Texcoord.buf"), new byte[16 * 20]);
+            var ibProd = new byte[9 * 4];
+            for (uint k = 0; k < 9; k++)
+            {
+                BitConverter.GetBytes(k + 3u).CopyTo(ibProd, (int)(k * 4));
+            }
+            File.WriteAllBytes(Path.Combine(bufDir, "a5eac582-Component1.buf"), ibProd);
+
+            File.WriteAllBytes(Path.Combine(srcDir, "base.dds"), CreateMinimalDdsBytes());
+
+            File.WriteAllText(Path.Combine(srcDir, "Orphie.ini"), """
+                [TextureOverride_80017921_t_VertexLimitRaise]
+                hash = f7b4360a
+                override_byte_stride = 40
+                override_vertex_count = 12
+
+                [TextureOverride_a5eac582_yf_VertexLimitRaise]
+                hash = d4b12374
+                override_byte_stride = 40
+                override_vertex_count = 16
+
+                [TextureOverride_VB_80017921_t_Position]
+                hash = b4e15dc4
+                vb0 = Resource80017921Position
+                vb2 = Resource80017921Blend
+                handling = skip
+                draw = 12, 0
+
+                [TextureOverride_VB_80017921_t_Texcoord]
+                hash = f74b4cea
+                vb1 = Resource80017921Texcoord
+
+                [TextureOverride_VB_80017921_t_Blend]
+                hash = 5ca9ed4e
+
+                [ResourceBodyVB]
+                type = Buffer
+                stride = 40
+
+                [TextureOverride_VB_a5eac582_yf_Position]
+                hash = e0269fbf
+                vb0 = Resourcea5eac582Position
+                vb2 = Resourcea5eac582Blend
+                handling = skip
+                draw = 16, 0
+                ResourceBodyVB = copy so0
+
+                [TextureOverride_VB_a5eac582_yf_Texcoord]
+                hash = d31ae32f
+                vb1 = Resourcea5eac582Texcoord
+
+                [TextureOverride_VB_a5eac582_yf_Blend]
+                hash = b823fb44
+
+                [TextureOverride_IB_80017921_t_Component1]
+                hash = 80017921
+                match_first_index = 0
+                handling = skip
+                run = CommandListSkinTexture
+                ib = Resource_80017921_Component1
+                ps-t3 = Resource_Body_Diffuse
+                drawindexed = 3, 0, 0
+                ib = Resource_a5eac582_Component1
+                vb0 = ResourceBodyVB
+                vb1 = Resourcea5eac582Texcoord
+                vb2 = Resourcea5eac582Blend
+                vb3 = ResourceBodyVB
+                drawindexed = 6, 3, 0
+
+                [TextureOverride_IB_a5eac582_yf_Component1]
+                hash = a5eac582
+                match_first_index = 0
+                handling = skip
+                run = CommandListSkinTexture
+                ib = Resource_a5eac582_Component1
+
+                [Resource_Body_Diffuse]
+                filename = base.dds
+
+                [Resource80017921Position]
+                type = Buffer
+                stride = 40
+                filename = Buffer/80017921-Position.buf
+
+                [Resource80017921Texcoord]
+                type = Buffer
+                stride = 20
+                filename = Buffer/80017921-Texcoord.buf
+
+                [Resource80017921Blend]
+                type = Buffer
+                stride = 32
+                filename = Buffer/80017921-Blend.buf
+
+                [Resource_80017921_Component1]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = Buffer/80017921-Component1.buf
+
+                [Resourcea5eac582Position]
+                type = Buffer
+                stride = 40
+                filename = Buffer/a5eac582-Position.buf
+
+                [Resourcea5eac582Texcoord]
+                type = Buffer
+                stride = 20
+                filename = Buffer/a5eac582-Texcoord.buf
+
+                [Resourcea5eac582Blend]
+                type = Buffer
+                stride = 32
+                filename = Buffer/a5eac582-Blend.buf
+
+                [Resource_a5eac582_Component1]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = Buffer/a5eac582-Component1.buf
+                """);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var outZip = Path.Combine(tempRoot, "orphie-hybrid-v4.zip");
+
+            var res = v4.ConvertToDx12Zip(srcDir, outZip, new AutoConvertOptions(ModName: "OrphieHybrid", EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, outDir);
+            var ini = File.ReadAllText(Path.Combine(outDir, "port_v2.ini"), Encoding.UTF8);
+
+            // Both Part3 (80017921 / ae467bd1) and Hair (a5eac582 / d3df5da4) must have PreSkin sections!
+            Assert.Contains("[TextureOverride_PreSkin_Part3]", ini, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[TextureOverride_PreSkin_Hair]", ini, StringComparison.OrdinalIgnoreCase);
+
+            // Consumer Part3A must bind its own Texcoord/Blend for the prefix, then switch to Hair's SkinnedOut/Texcoord/Blend for the borrowed suffix!
+            var part3DrawIdx = ini.IndexOf("[TextureOverride_Part3_Part3A_", StringComparison.Ordinal);
+            Assert.True(part3DrawIdx > 0, "Expected Part3A draw override to be emitted.");
+            var nextSecIdx = ini.IndexOf("\n[", part3DrawIdx + 10, StringComparison.Ordinal);
+            var part3Block = nextSecIdx > part3DrawIdx ? ini[part3DrawIdx..nextSecIdx] : ini[part3DrawIdx..];
+            Assert.Contains("vb1 = Resource_Part3_Texcoord", part3Block, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("vb0 = Resource_Hair_SkinnedOut", part3Block, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("vb1 = Resource_Hair_Texcoord", part3Block, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("vb2 = Resource_Hair_Blend", part3Block, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void V4Converter_PropagatesSharedAtlasTextures_AcrossEquivalenceGroupWithoutManualPerPartHashes()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "pb-v4-shared-atlas-" + Guid.NewGuid().ToString("N"));
+        var srcDir = Path.Combine(tempRoot, "EvelynLegacyMod");
+        var profDir = Path.Combine(tempRoot, "profiles");
+        var outDir = Path.Combine(tempRoot, "out");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(profDir);
+
+        try
+        {
+            // Synthetic Evelyn-like profile:
+            // - Hair + Part3 + Part4 share atlas hash `5ae77976` (ps-t3) / `b5f80bec` (ps-t5),
+            //   but NONE of them list legacy hash `deadbeef` / `feedface`.
+            // - Body + Part6 share atlas hash `f1205121` (ps-t3),
+            //   and ONLY Body lists legacy hash `a59b14c0` (Part6 omits it).
+            // - Face is isolated and must NEVER receive Hair/Body textures.
+            File.WriteAllText(Path.Combine(profDir, "shared-atlas-hero.json"), """
+                {
+                  "id": "shared-atlas-hero",
+                  "displayName": "AtlasHero",
+                  "aliases": ["AtlasHero"],
+                  "skins": [{
+                    "skinId": "default",
+                    "displayName": "默认皮肤",
+                    "gameVersion": "3.4.0",
+                    "parts": [
+                      {
+                        "partId": "Body",
+                        "dx12IbHash": "1729330d",
+                        "ranges": [{ "subpartName": "BodyA", "firstIndex": 0, "indexCount": 3, "instances": 1 }],
+                        "preSkin": { "csHash": "0e413398e86f7c2d", "t0PositionHash": "cee1795c", "t1BlendHash": "15441eb4", "paletteSrvSlot": 2, "blendStride": 32, "threadsX": 64, "boneCount": 16, "originalVertexCount": 4 },
+                        "knownDx11Hashes": ["04b53ecd"],
+                        "knownDx11VbHashes": ["5ea06832", "26f9ba95"],
+                        "knownDx11TextureHashes": {
+                          "ps-t2": ["d9a12c0a"],
+                          "ps-t3": ["f1205121", "a59b14c0"]
+                        }
+                      },
+                      {
+                        "partId": "Part6",
+                        "dx12IbHash": "74e96607",
+                        "ranges": [{ "subpartName": "Part6A", "firstIndex": 0, "indexCount": 3, "instances": 1 }],
+                        "preSkin": { "csHash": "0e413398e86f7c2d", "t0PositionHash": "3cb3ce46", "t1BlendHash": "e5cbc3d7", "paletteSrvSlot": 2, "blendStride": 32, "threadsX": 64, "boneCount": 9, "originalVertexCount": 4 },
+                        "knownDx11Hashes": ["b3eaedb0"],
+                        "knownDx11VbHashes": ["a6b42907", "3cecd299"],
+                        "knownDx11TextureHashes": {
+                          "ps-t2": ["d9a12c0a"],
+                          "ps-t3": ["f1205121"]
+                        }
+                      },
+                      {
+                        "partId": "Part4",
+                        "dx12IbHash": "d960d1ec",
+                        "ranges": [{ "subpartName": "Part4A", "firstIndex": 0, "indexCount": 3, "instances": 1 }],
+                        "preSkin": { "csHash": "0e413398e86f7c2d", "t0PositionHash": "b85c6ca0", "t1BlendHash": "828fcec8", "paletteSrvSlot": 2, "blendStride": 32, "threadsX": 64, "boneCount": 16, "originalVertexCount": 4 },
+                        "knownDx11Hashes": ["2488810a"],
+                        "knownDx11VbHashes": ["35070aca", "63d18ae4"],
+                        "knownDx11TextureHashes": {
+                          "ps-t2": ["d9a12c0a"],
+                          "ps-t3": ["5ae77976"],
+                          "ps-t5": ["b5f80bec"]
+                        }
+                      },
+                      {
+                        "partId": "Hair",
+                        "dx12IbHash": "4495d42b",
+                        "ranges": [{ "subpartName": "HairA", "firstIndex": 0, "indexCount": 3, "instances": 1 }],
+                        "preSkin": { "csHash": "0e413398e86f7c2d", "t0PositionHash": "442b91ab", "t1BlendHash": "01b54f6c", "paletteSrvSlot": 2, "blendStride": 32, "threadsX": 64, "boneCount": 16, "originalVertexCount": 4 },
+                        "knownDx11Hashes": ["10a5bde2"],
+                        "knownDx11VbHashes": ["b43809d2", "066f6115"],
+                        "knownDx11TextureHashes": {
+                          "ps-t2": ["d9a12c0a"],
+                          "ps-t3": ["5ae77976"],
+                          "ps-t5": ["b5f80bec"]
+                        }
+                      },
+                      {
+                        "partId": "Part3",
+                        "dx12IbHash": "225f1766",
+                        "ranges": [{ "subpartName": "Part3A", "firstIndex": 0, "indexCount": 3, "instances": 1 }],
+                        "preSkin": { "csHash": "0e413398e86f7c2d", "t0PositionHash": "db8208ef", "t1BlendHash": "7530ecd0", "paletteSrvSlot": 2, "blendStride": 32, "threadsX": 64, "boneCount": 16, "originalVertexCount": 4 },
+                        "knownDx11Hashes": ["bb6d1023"],
+                        "knownDx11VbHashes": ["022d390f", "8b3ed55f"],
+                        "knownDx11TextureHashes": {
+                          "ps-t2": ["d9a12c0a"],
+                          "ps-t3": ["5ae77976"],
+                          "ps-t5": ["b5f80bec"]
+                        }
+                      }
+                    ]
+                  }]
+                }
+                """);
+
+            var ibBytes = new byte[12];
+            BitConverter.GetBytes(0u).CopyTo(ibBytes, 0);
+            BitConverter.GetBytes(1u).CopyTo(ibBytes, 4);
+            BitConverter.GetBytes(2u).CopyTo(ibBytes, 8);
+
+            foreach (var p in new[] { "0000", "1111", "2222", "3333", "4444" })
+            {
+                File.WriteAllBytes(Path.Combine(srcDir, $"Hero{p}Position.buf"), new byte[4 * 40]);
+                File.WriteAllBytes(Path.Combine(srcDir, $"Hero{p}Blend.buf"), new byte[4 * 32]);
+                File.WriteAllBytes(Path.Combine(srcDir, $"Hero{p}Texcoord.buf"), new byte[4 * 20]);
+                File.WriteAllBytes(Path.Combine(srcDir, $"Hero{p}A.ib"), ibBytes);
+            }
+
+            File.WriteAllBytes(Path.Combine(srcDir, "HairDiffuse.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "HairLightMap.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "BodyDiffuse.dds"), CreateMinimalDdsBytes());
+
+            File.WriteAllText(Path.Combine(srcDir, "AtlasHero.ini"), """
+                [TextureOverrideHero0000Blend]
+                hash = 35070aca
+                handling = skip
+                vb2 = ResourceHero0000Blend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceHero0000Position
+                    draw = 4, 0
+                endif
+                [TextureOverrideHero0000Texcoord]
+                hash = 63d18ae4
+                vb1 = ResourceHero0000Texcoord
+
+                [TextureOverrideHero1111Blend]
+                hash = b43809d2
+                handling = skip
+                vb2 = ResourceHero1111Blend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceHero1111Position
+                    draw = 4, 0
+                endif
+                [TextureOverrideHero1111Texcoord]
+                hash = 066f6115
+                vb1 = ResourceHero1111Texcoord
+
+                [TextureOverrideHero2222Blend]
+                hash = 022d390f
+                handling = skip
+                vb2 = ResourceHero2222Blend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceHero2222Position
+                    draw = 4, 0
+                endif
+                [TextureOverrideHero2222Texcoord]
+                hash = 8b3ed55f
+                vb1 = ResourceHero2222Texcoord
+
+                [TextureOverrideHero3333Blend]
+                hash = 5ea06832
+                handling = skip
+                vb2 = ResourceHero3333Blend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceHero3333Position
+                    draw = 4, 0
+                endif
+                [TextureOverrideHero3333Texcoord]
+                hash = 26f9ba95
+                vb1 = ResourceHero3333Texcoord
+
+                [TextureOverrideHero4444Blend]
+                hash = a6b42907
+                handling = skip
+                vb2 = ResourceHero4444Blend
+                if DRAW_TYPE == 1
+                    vb0 = ResourceHero4444Position
+                    draw = 4, 0
+                endif
+                [TextureOverrideHero4444Texcoord]
+                hash = 3cecd299
+                vb1 = ResourceHero4444Texcoord
+
+                [TextureOverrideHero0000IB]
+                hash = 2488810a
+                handling = skip
+                [TextureOverrideHero0000A]
+                hash = 2488810a
+                match_first_index = 0
+                run = CommandListSkinTexture
+                ib = ResourceHero0000AIB
+                drawindexed = 3, 0, 0
+                [TextureOverrideHero0000ADiffuse]
+                hash = deadbeef
+                this = ResourceHairDiffuse
+                [TextureOverrideHero0000ALightMap]
+                hash = feedface
+                this = ResourceHairLightMap
+
+                [TextureOverrideHero1111IB]
+                hash = 10a5bde2
+                handling = skip
+                [TextureOverrideHero1111A]
+                hash = 10a5bde2
+                match_first_index = 0
+                run = CommandListSkinTexture
+                ib = ResourceHero1111AIB
+                drawindexed = 3, 0, 0
+
+                [TextureOverrideHero2222IB]
+                hash = bb6d1023
+                handling = skip
+                [TextureOverrideHero2222A]
+                hash = bb6d1023
+                match_first_index = 0
+                run = CommandListSkinTexture
+                ib = ResourceHero2222AIB
+                drawindexed = 3, 0, 0
+
+                [TextureOverrideHero3333IB]
+                hash = 04b53ecd
+                handling = skip
+                [TextureOverrideHero3333A]
+                hash = 04b53ecd
+                match_first_index = 0
+                run = CommandListSkinTexture
+                ib = ResourceHero3333AIB
+                drawindexed = 3, 0, 0
+                [TextureOverrideHero3333ADiffuse]
+                hash = a59b14c0
+                this = ResourceBodyDiffuse
+
+                [TextureOverrideHero4444IB]
+                hash = b3eaedb0
+                handling = skip
+                [TextureOverrideHero4444A]
+                hash = b3eaedb0
+                match_first_index = 0
+                run = CommandListSkinTexture
+                ib = ResourceHero4444AIB
+                drawindexed = 3, 0, 0
+
+                [ResourceHero0000Position]
+                type = Buffer
+                stride = 40
+                filename = Hero0000Position.buf
+                [ResourceHero0000Blend]
+                type = Buffer
+                stride = 32
+                filename = Hero0000Blend.buf
+                [ResourceHero0000Texcoord]
+                type = Buffer
+                stride = 20
+                filename = Hero0000Texcoord.buf
+                [ResourceHero0000AIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = Hero0000A.ib
+
+                [ResourceHero1111Position]
+                type = Buffer
+                stride = 40
+                filename = Hero1111Position.buf
+                [ResourceHero1111Blend]
+                type = Buffer
+                stride = 32
+                filename = Hero1111Blend.buf
+                [ResourceHero1111Texcoord]
+                type = Buffer
+                stride = 20
+                filename = Hero1111Texcoord.buf
+                [ResourceHero1111AIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = Hero1111A.ib
+
+                [ResourceHero2222Position]
+                type = Buffer
+                stride = 40
+                filename = Hero2222Position.buf
+                [ResourceHero2222Blend]
+                type = Buffer
+                stride = 32
+                filename = Hero2222Blend.buf
+                [ResourceHero2222Texcoord]
+                type = Buffer
+                stride = 20
+                filename = Hero2222Texcoord.buf
+                [ResourceHero2222AIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = Hero2222A.ib
+
+                [ResourceHero3333Position]
+                type = Buffer
+                stride = 40
+                filename = Hero3333Position.buf
+                [ResourceHero3333Blend]
+                type = Buffer
+                stride = 32
+                filename = Hero3333Blend.buf
+                [ResourceHero3333Texcoord]
+                type = Buffer
+                stride = 20
+                filename = Hero3333Texcoord.buf
+                [ResourceHero3333AIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = Hero3333A.ib
+
+                [ResourceHero4444Position]
+                type = Buffer
+                stride = 40
+                filename = Hero4444Position.buf
+                [ResourceHero4444Blend]
+                type = Buffer
+                stride = 32
+                filename = Hero4444Blend.buf
+                [ResourceHero4444Texcoord]
+                type = Buffer
+                stride = 20
+                filename = Hero4444Texcoord.buf
+                [ResourceHero4444AIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = Hero4444A.ib
+
+                [ResourceHairDiffuse]
+                filename = HairDiffuse.dds
+                [ResourceHairLightMap]
+                filename = HairLightMap.dds
+                [ResourceBodyDiffuse]
+                filename = BodyDiffuse.dds
+                """);
+
+            var profileSvc = new CharacterProfileService([profDir]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var outZip = Path.Combine(tempRoot, "shared-atlas-v4.zip");
+
+            var res = v4.ConvertToDx12Zip(srcDir, outZip, new AutoConvertOptions(ModName: "SharedAtlasTest", EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, outDir);
+            var ini = File.ReadAllText(Path.Combine(outDir, "port_v2.ini"), Encoding.UTF8);
+
+            static string ExtractSection(string text, string headerPrefix)
+            {
+                var start = text.IndexOf(headerPrefix, StringComparison.OrdinalIgnoreCase);
+                Assert.True(start >= 0, $"Missing section {headerPrefix}");
+                var next = text.IndexOf("\n[", start + headerPrefix.Length, StringComparison.Ordinal);
+                return next > start ? text[start..next] : text[start..];
+            }
+
+            // Hair & Part3 must inherit uncatalogued `ResourceHairDiffuse` + `ResourceHairLightMap` from Part4 (same atlas group), NOT BodyDiffuse!
+            var hairBlock = ExtractSection(ini, "[TextureOverride_Hair_HairA_");
+            Assert.Contains("Resource\\PB\\Diffuse = ref ResourceHairDiffuse", hairBlock, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Resource\\PB\\LightMap = ref ResourceHairLightMap", hairBlock, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceBodyDiffuse", hairBlock, StringComparison.OrdinalIgnoreCase);
+
+            var part3Block = ExtractSection(ini, "[TextureOverride_Part3_Part3A_");
+            Assert.Contains("Resource\\PB\\Diffuse = ref ResourceHairDiffuse", part3Block, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Resource\\PB\\LightMap = ref ResourceHairLightMap", part3Block, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceBodyDiffuse", part3Block, StringComparison.OrdinalIgnoreCase);
+
+            // Part6 must inherit `ResourceBodyDiffuse` from Body (same atlas group via `f1205121`), NOT HairDiffuse!
+            var part6Block = ExtractSection(ini, "[TextureOverride_Part6_Part6A_");
+            Assert.Contains("Resource\\PB\\Diffuse = ref ResourceBodyDiffuse", part6Block, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceHairDiffuse", part6Block, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

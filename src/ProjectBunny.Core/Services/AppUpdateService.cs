@@ -302,7 +302,8 @@ public sealed class AppUpdateService
         string? proxyMode = null,
         string? httpProxy = null,
         IProgress<(double Percent, string Status)>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int downloadThreadCount = ParallelHttpDownloader.DefaultThreadCount)
     {
         if (string.IsNullOrWhiteSpace(update.DownloadUrl))
         {
@@ -326,26 +327,25 @@ public sealed class AppUpdateService
             client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("ProjectBunnyModManager", GetCurrentVersion()));
 
             progress?.Report((2, "正在连接下载服务器…"));
-            using (var resp = await client.GetAsync(update.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
-            {
-                resp.EnsureSuccessStatusCode();
-                var totalBytes = resp.Content.Headers.ContentLength;
-                await using var netStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-                await using var fileStream = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-                var buffer = new byte[81920];
-                long received = 0;
-                int read;
-                while ((read = await netStream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+            var dlProgress = progress is null
+                ? null
+                : new Progress<ParallelDownloadProgress>(p =>
                 {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-                    received += read;
-                    if (totalBytes is > 0)
+                    if (p.TotalBytes is > 0)
                     {
-                        var pct = Math.Clamp(received * 80.0 / totalBytes.Value, 2, 82);
-                        progress?.Report((pct, $"正在下载更新包… {pct:F0}%"));
+                        var pct = Math.Clamp(p.BytesReceived * 80.0 / p.TotalBytes.Value, 2, 82);
+                        var threadSuffix = p.IsMultiThreaded && p.ActiveThreads > 1 ? $" ({p.ActiveThreads} 线程)" : string.Empty;
+                        progress.Report((pct, $"正在下载更新包{threadSuffix}… {pct:F0}%"));
                     }
-                }
-            }
+                });
+
+            await ParallelHttpDownloader.DownloadToFileAsync(
+                client,
+                update.DownloadUrl,
+                zipPath,
+                threadCount: downloadThreadCount,
+                progress: dlProgress,
+                ct: ct).ConfigureAwait(false);
 
             var shaVerified = false;
             if (!string.IsNullOrWhiteSpace(update.Sha256SumsUrl))

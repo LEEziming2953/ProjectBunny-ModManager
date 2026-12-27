@@ -28,6 +28,7 @@ public sealed class AppSettings
     public static string DefaultCharacterCatalogPath => ResolveDefaultCharacterCatalogPath();
 
     public string GameDirectory { get; set; } = Environment.GetEnvironmentVariable("DX12_GAME_DIR") ?? string.Empty;
+    public string InstalledModsDirectory { get; set; } = string.Empty;
     public string PendingModsDirectory { get; set; } = DefaultPendingModsDirectory;
     public string RuntimeDownloadUrl { get; set; } = DefaultRuntimeDownloadUrl;
     public string ProfileIndexUrl { get; set; } = DefaultProfileIndexUrl;
@@ -45,6 +46,7 @@ public sealed class AppSettings
     public string CrashReportEndpoint { get; set; } = DefaultCrashReportEndpoint;
     public string ProxyMode { get; set; } = string.Empty; // System (default) | Custom | Direct
     public string HttpProxy { get; set; } = string.Empty;
+    public int DownloadThreadCount { get; set; } = Services.ParallelHttpDownloader.DefaultThreadCount;
     public string CharacterCatalogPath { get; set; } = DefaultCharacterCatalogPath;
     public int ItemsPerPage { get; set; } = 18;
     public bool AutoCheckV3Gate { get; set; } = true;
@@ -72,8 +74,17 @@ public sealed class AppSettings
         Services.NetworkProxyHelper.NormalizeProxyMode(ProxyMode, HttpProxy);
 
     [JsonIgnore]
+    public int ResolvedDownloadThreadCount =>
+        Services.ParallelHttpDownloader.NormalizeThreadCount(DownloadThreadCount);
+
+    [JsonIgnore]
     public string ResolvedPendingModsDirectory =>
         string.IsNullOrWhiteSpace(PendingModsDirectory) ? DefaultPendingModsDirectory : PendingModsDirectory.Trim();
+
+    public string ResolveInstalledModsDirectory(string? gameDirectory = null) =>
+        Services.Dx12ModService.ResolveModsRoot(
+            string.IsNullOrWhiteSpace(gameDirectory) ? GameDirectory : gameDirectory,
+            InstalledModsDirectory);
 
     [JsonIgnore]
     public string ResolvedRuntimeDownloadUrl =>

@@ -23,6 +23,7 @@ public sealed class Dx12ModService
     public const string SharedGlowMapResourceName = @"Resource\PB\GlowMap";
     public const string SharedSetTexturesCommandListName = @"CommandList\PB\SetTextures";
     public const string SharedCensorHintVarName = @"$\PB\censor_hint";
+    public const string SharedSkipLightMapVarName = @"$\PB\skip_lightmap";
     public const string SharedTtlDrawCommandListName = @"CommandList\PB\TTLDraw";
     public const string SharedTtlBlendCustomShaderName = @"CustomShader\PB\TTLBlend";
     public const string SharedTtlMaskTexResourceName = @"Resource\PB\TTLMaskTex";
@@ -97,12 +98,14 @@ public sealed class Dx12ModService
     private readonly GameLauncherService _launcher;
     private readonly string _catalogPath;
     private readonly CharacterProfileService _profileService;
+    private readonly string? _installedModsDirectory;
 
     public Dx12ModService(
         ProjectBunnyPipeClient? pipeClient = null,
         GameLauncherService? launcher = null,
         string? characterCatalogPath = null,
-        CharacterProfileService? profileService = null)
+        CharacterProfileService? profileService = null,
+        string? installedModsDirectory = null)
     {
         _pipeClient = pipeClient ?? new ProjectBunnyPipeClient();
         _launcher = launcher ?? new GameLauncherService();
@@ -110,6 +113,91 @@ public sealed class Dx12ModService
             ? AppSettings.DefaultCharacterCatalogPath
             : characterCatalogPath;
         _profileService = profileService ?? new CharacterProfileService();
+        _installedModsDirectory = string.IsNullOrWhiteSpace(installedModsDirectory)
+            ? null
+            : installedModsDirectory.Trim();
+    }
+
+    public string? ConfiguredInstalledModsDirectory => _installedModsDirectory;
+
+    public static string ResolveModsRoot(string gameDirectory, string? customModsDirectory = null)
+    {
+        if (!string.IsNullOrWhiteSpace(customModsDirectory))
+        {
+            return Path.GetFullPath(customModsDirectory.Trim());
+        }
+
+        if (string.IsNullOrWhiteSpace(gameDirectory))
+        {
+            return string.Empty;
+        }
+
+        return Path.Combine(Path.GetFullPath(gameDirectory.Trim()), StoreFolder, "mods");
+    }
+
+    public static string BuildIncludePath(string gameDirectory, string iniFullPath)
+    {
+        var fullGame = Path.GetFullPath(gameDirectory);
+        var fullIni = Path.GetFullPath(iniFullPath);
+        if (IsPathInside(fullGame, fullIni))
+        {
+            return D3dxIniParser.ToWindowsIncludePath(Path.GetRelativePath(fullGame, fullIni));
+        }
+
+        return D3dxIniParser.ToWindowsIncludePath(fullIni);
+    }
+
+    public static bool AreSameDirectory(string? pathA, string? pathB)
+    {
+        if (string.IsNullOrWhiteSpace(pathA) || string.IsNullOrWhiteSpace(pathB))
+        {
+            return false;
+        }
+
+        var normA = Path.GetFullPath(pathA.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var normB = Path.GetFullPath(pathB.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return string.Equals(normA, normB, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static int CountManagedModsInDirectory(string? modsDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(modsDirectory) || !Directory.Exists(modsDirectory))
+        {
+            return 0;
+        }
+
+        var count = 0;
+        try
+        {
+            foreach (var modDir in Directory.EnumerateDirectories(modsDirectory))
+            {
+                var identifier = Path.GetFileName(modDir);
+                if (ModIdRegex.IsMatch(identifier) && File.Exists(Path.Combine(modDir, InstallRecordName)))
+                {
+                    count++;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore unreadable directories when counting.
+        }
+
+        return count;
+    }
+
+    public string GetModsRoot(string gameDirectory) =>
+        ResolveModsRoot(gameDirectory, _installedModsDirectory);
+
+    private bool IsManagedOrGamePath(string gameDirectory, string fullPath)
+    {
+        if (IsPathInside(gameDirectory, fullPath))
+        {
+            return true;
+        }
+
+        var modsRoot = GetModsRoot(gameDirectory);
+        return !string.IsNullOrEmpty(modsRoot) && IsPathInside(modsRoot, fullPath);
     }
 
     public static bool IsSystemManagedInclude(string includePath)
@@ -570,6 +658,7 @@ public sealed class Dx12ModService
             "global $pb_is_color_pass = 0\r\n" +
             "global $pb_is_outline_pass = 0\r\n" +
             "global $censor_hint = -1\r\n" +
+            "global $skip_lightmap = 0\r\n" +
             "global $ttl_alpha = 0.5\r\n" +
             "global $ttl_count = 0\r\n" +
             "global $ttl_start = 0\r\n" +
@@ -685,7 +774,7 @@ public sealed class Dx12ModService
             "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "        endif\r\n" +
             "    endif\r\n" +
-            "    if Resource\\PB\\LightMap->width > 0\r\n" +
+            "    if $skip_lightmap == 0 && Resource\\PB\\LightMap->width > 0\r\n" +
             "        if ps-t3->width > 0 && ps-t3->format != 53 && ps-t3->format != 54 && ps-t3->format != 56\r\n" +
             "            ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
             "        endif\r\n" +
@@ -717,29 +806,40 @@ public sealed class Dx12ModService
             "    if Resource\\PB\\NormalMap->width > 0\r\n" +
             "        ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
             "    endif\r\n" +
-            "elif ps-t4->format == 53 || ps-t4->format == 54 || ps-t4->format == 56\r\n" +
+            "elif (ps-t4->format == 53 || ps-t4->format == 54 || ps-t4->format == 56) && ps-t3->format != 99 && ps-t3->format != 72\r\n" +
             "    $pb_is_outline_pass = 1\r\n" +
             "    if Resource\\PB\\Diffuse->width > 0\r\n" +
             "        if ps-t2->width > 0\r\n" +
             "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "        endif\r\n" +
             "    endif\r\n" +
-            "    if Resource\\PB\\LightMap->width > 0\r\n" +
+            "    if $skip_lightmap == 0 && Resource\\PB\\LightMap->width > 0\r\n" +
             "        if ps-t3->width > 0\r\n" +
             "            ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
             "        endif\r\n" +
             "    endif\r\n" +
-            "elif (ps-t5->format == 53 || ps-t5->format == 54 || ps-t5->format == 56) && ps-t4->format != 28 && ps-t4->format != 10\r\n" +
+            "elif (ps-t5->format == 53 || ps-t5->format == 54 || ps-t5->format == 56) && ps-t4->format != 28 && ps-t4->format != 10 && ps-t3->format != 99 && ps-t3->format != 72\r\n" +
             "    $pb_is_outline_pass = 1\r\n" +
             "    if Resource\\PB\\Diffuse->width > 0\r\n" +
             "        if ps-t2->width > 0\r\n" +
             "            ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
             "        endif\r\n" +
             "    endif\r\n" +
-            "    if Resource\\PB\\LightMap->width > 0\r\n" +
+            "    if $skip_lightmap == 0 && Resource\\PB\\LightMap->width > 0\r\n" +
             "        if ps-t3->width > 0\r\n" +
             "            ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
             "        endif\r\n" +
+            "    endif\r\n" +
+            "elif (ps-t6->format == 53 || ps-t6->format == 54 || ps-t6->format == 56) && ps-t2->width >= 64 && ps-t2->width == ps-t2->height && (ps-t2->format == 99 || ps-t2->format == 72 || ps-t2->format == 78 || ps-t2->format == 29) && ps-t3->format != 99 && ps-t3->format != 72\r\n" +
+            "    $pb_is_outline_pass = 1\r\n" +
+            "    if Resource\\PB\\Diffuse->width > 0\r\n" +
+            "        ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "    endif\r\n" +
+            "    if $skip_lightmap == 0 && Resource\\PB\\LightMap->width > 0 && ps-t3->width > 0\r\n" +
+            "        ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "    endif\r\n" +
+            "    if Resource\\PB\\MaterialMap->width > 0 && ps-t4->width > 0\r\n" +
+            "        ps-t4 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
             "    endif\r\n" +
             "elif ps-t4->width == 0 && ps-t2->format == 99\r\n" +
             "    $pb_is_outline_pass = 1\r\n" +
@@ -771,7 +871,9 @@ public sealed class Dx12ModService
             "                    Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
             "                endif\r\n" +
             "                if Resource\\PB\\NormalMap->width > 0\r\n" +
-            "                    ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
+            "                    if ps-t4->format != 53 && ps-t4->format != 54 && ps-t4->format != 56\r\n" +
+            "                        ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
+            "                    endif\r\n" +
             "                elif Resource\\PB\\Diffuse->width > 0\r\n" +
             "                    if ps-t4->format == 28\r\n" +
             "                        ps-t4 = ref Resource\\PB\\FlatNormalMap\r\n" +
@@ -779,7 +881,13 @@ public sealed class Dx12ModService
             "                endif\r\n" +
             "\r\n" +
             "                if $pb_censor == 1\r\n" +
-            "                    ps-t6 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "                    if $skip_lightmap == 1\r\n" +
+            "                        if ps-t6->width >= 64 && ps-t6->width == ps-t6->height && ps-t6->array == 1 && (ps-t6->format == 99 || ps-t6->format == 72 || ps-t6->format == 78 || ps-t6->format == 29)\r\n" +
+            "                            ps-t6 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "                        endif\r\n" +
+            "                    else\r\n" +
+            "                        ps-t6 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "                    endif\r\n" +
             "                    ps-t7 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
             "                    if Resource\\PB\\GlowMap->width > 0\r\n" +
             "                        if ps-t8->width >= 64 && ps-t8->width == ps-t8->height && ps-t8->array == 1 && (ps-t8->format == 99 || ps-t8->format == 72 || ps-t8->format == 71)\r\n" +
@@ -808,8 +916,16 @@ public sealed class Dx12ModService
             "                        endif\r\n" +
             "                    endif\r\n" +
             "                else\r\n" +
-            "                    ps-t5 = ref Resource\\PB\\LightMap unless_null\r\n" +
-            "                    ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "                    if $skip_lightmap == 1\r\n" +
+            "                        if ps-t5->width >= 64 && ps-t5->width == ps-t5->height && ps-t5->array == 1 && (ps-t5->format == 99 || ps-t5->format == 72 || ps-t5->format == 78 || ps-t5->format == 29)\r\n" +
+            "                            ps-t5 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "                        endif\r\n" +
+            "                    elif ps-t5->format != 53 && ps-t5->format != 54 && ps-t5->format != 56\r\n" +
+            "                        ps-t5 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "                    endif\r\n" +
+            "                    if ps-t6->format != 53 && ps-t6->format != 54 && ps-t6->format != 56\r\n" +
+            "                        ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "                    endif\r\n" +
             "                    if Resource\\PB\\GlowMap->width > 0\r\n" +
             "                        if ps-t7->width >= 64 && ps-t7->width == ps-t7->height && ps-t7->array == 1 && (ps-t7->format == 99 || ps-t7->format == 72 || ps-t7->format == 71)\r\n" +
             "                            ps-t7 = ref Resource\\PB\\GlowMap unless_null\r\n" +
@@ -848,10 +964,27 @@ public sealed class Dx12ModService
             "                Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
             "            endif\r\n" +
             "        else\r\n" +
-            "            if ps-t2->width >= 64 && ps-t2->width == ps-t2->height && ps-t2->array == 1 && (ps-t2->format == 99 || ps-t2->format == 72 || ps-t2->format == 78 || ps-t2->format == 29)\r\n" +
+            "            if ps-t3->width >= 64 && ps-t3->width == ps-t3->height && ps-t3->array == 1 && (ps-t3->format == 99 || ps-t3->format == 72 || ps-t3->format == 78 || ps-t3->format == 29)\r\n" +
+            "                $pb_is_color_pass = 1\r\n" +
+            "                ps-t3 = ref Resource\\PB\\Diffuse unless_null\r\n" +
+            "                if Resource\\PB\\Diffuse->width > 0\r\n" +
+            "                    Resource\\PB\\CurrentDiffuse = ref Resource\\PB\\Diffuse\r\n" +
+            "                endif\r\n" +
+            "                if Resource\\PB\\NormalMap->width > 0 && ps-t4->width >= 64 && ps-t4->width == ps-t4->height && ps-t4->format != 53 && ps-t4->format != 54 && ps-t4->format != 56\r\n" +
+            "                    ps-t4 = ref Resource\\PB\\NormalMap unless_null\r\n" +
+            "                endif\r\n" +
+            "                if $skip_lightmap == 0 && Resource\\PB\\LightMap->width > 0 && ps-t5->width >= 64 && ps-t5->width == ps-t5->height && ps-t5->format != 53 && ps-t5->format != 54 && ps-t5->format != 56\r\n" +
+            "                    ps-t5 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "                endif\r\n" +
+            "                if Resource\\PB\\MaterialMap->width > 0 && ps-t6->width >= 64 && ps-t6->width == ps-t6->height && ps-t6->format != 53 && ps-t6->format != 54 && ps-t6->format != 56\r\n" +
+            "                    ps-t6 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
+            "                endif\r\n" +
+            "            elif ps-t2->width >= 64 && ps-t2->width == ps-t2->height && ps-t2->array == 1 && (ps-t2->format == 99 || ps-t2->format == 72 || ps-t2->format == 78 || ps-t2->format == 29)\r\n" +
             "                if ps-t3->format != 53\r\n" +
             "                    ps-t2 = ref Resource\\PB\\Diffuse unless_null\r\n" +
-            "                    ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "                    if $skip_lightmap == 0\r\n" +
+            "                        ps-t3 = ref Resource\\PB\\LightMap unless_null\r\n" +
+            "                    endif\r\n" +
             "                    if ps-t4->width > 0\r\n" +
             "                        ps-t4 = ref Resource\\PB\\MaterialMap unless_null\r\n" +
             "                    endif\r\n" +
@@ -1880,6 +2013,46 @@ public sealed class Dx12ModService
         return full;
     }
 
+    public static bool NeedsElevationForDirectory(string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            return false;
+        }
+
+        try
+        {
+            var probeDir = Path.GetFullPath(directory.Trim());
+            while (!string.IsNullOrEmpty(probeDir) && !Directory.Exists(probeDir))
+            {
+                var parent = Path.GetDirectoryName(probeDir);
+                if (string.Equals(parent, probeDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+                probeDir = parent ?? string.Empty;
+            }
+
+            if (string.IsNullOrEmpty(probeDir) || !Directory.Exists(probeDir))
+            {
+                return false;
+            }
+
+            var probe = Path.Combine(probeDir, $".pbmm-write-probe-{Guid.NewGuid():N}.tmp");
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
     public bool NeedsElevation(string gameDirectory)
     {
         if (string.IsNullOrWhiteSpace(gameDirectory) || !Directory.Exists(gameDirectory))
@@ -1897,6 +2070,11 @@ public sealed class Dx12ModService
             if (File.Exists(iniPath))
             {
                 using var fs = new FileStream(iniPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            }
+
+            if (!string.IsNullOrWhiteSpace(_installedModsDirectory) && NeedsElevationForDirectory(_installedModsDirectory))
+            {
+                return true;
             }
 
             return false;
@@ -2091,7 +2269,7 @@ public sealed class Dx12ModService
         var overrides = LoadCharacterOverrides(game);
         var loadedProfiles = _profileService.LoadAllProfiles();
 
-        var managedRoot = Path.Combine(game, StoreFolder, "mods");
+        var managedRoot = GetModsRoot(game);
         if (Directory.Exists(managedRoot))
         {
             foreach (var modDir in Directory.GetDirectories(managedRoot).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
@@ -2118,7 +2296,7 @@ public sealed class Dx12ModService
                         continue;
                     }
 
-                    var relative = D3dxIniParser.ToWindowsIncludePath(Path.GetRelativePath(game, iniPath));
+                    var relative = BuildIncludePath(game, iniPath);
                     var normRel = D3dxIniParser.NormalizeIncludeKey(relative);
                     seenIncludeKeys.Add(normRel);
 
@@ -2192,20 +2370,42 @@ public sealed class Dx12ModService
                 continue;
             }
 
-            string validatedRel;
-            try
+            string targetIni;
+            var rawWin = D3dxIniParser.ToWindowsIncludePath(rawInc);
+            var isRooted = Path.IsPathRooted(rawWin);
+            if (isRooted)
             {
-                validatedRel = D3dxIniParser.ValidateMemberPath(rawInc);
-            }
-            catch
-            {
-                continue;
-            }
+                try
+                {
+                    targetIni = Path.GetFullPath(rawWin);
+                }
+                catch
+                {
+                    continue;
+                }
 
-            var targetIni = Path.GetFullPath(Path.Combine(game, validatedRel.Replace('/', Path.DirectorySeparatorChar)));
-            if (!IsPathInside(game, targetIni) || !File.Exists(targetIni))
+                if (!targetIni.EndsWith(".ini", StringComparison.OrdinalIgnoreCase) || !File.Exists(targetIni))
+                {
+                    continue;
+                }
+            }
+            else
             {
-                continue;
+                string validatedRel;
+                try
+                {
+                    validatedRel = D3dxIniParser.ValidateMemberPath(rawInc);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                targetIni = Path.GetFullPath(Path.Combine(game, validatedRel.Replace('/', Path.DirectorySeparatorChar)));
+                if (!IsPathInside(game, targetIni) || !File.Exists(targetIni))
+                {
+                    continue;
+                }
             }
 
             seenIncludeKeys.Add(normInc);
@@ -2308,7 +2508,7 @@ public sealed class Dx12ModService
     public IReadOnlyList<Dx12ModItem> FindConflictingMods(string gameDirectory, Dx12ModItem target, IReadOnlyList<Dx12ModItem> allMods)
     {
         var game = Path.GetFullPath(gameDirectory);
-        var targetIniPath = Path.Combine(game, target.IncludePath);
+        var targetIniPath = D3dxIniParser.ResolveIncludePath(game, target.IncludePath);
         var targetIniText = File.Exists(targetIniPath)
             ? D3dxIniParser.DecodeUtf8(File.ReadAllBytes(targetIniPath))
             : string.Empty;
@@ -2319,11 +2519,8 @@ public sealed class Dx12ModService
         var targetSkin = _profileService.IdentifyModSkin(targetIniText, profiles);
 
         var targetNorm = D3dxIniParser.NormalizeIncludeKey(target.IncludePath);
-        var targetDir = GetPosixParent(targetNorm);
-        var targetParts = targetDir.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        var inManagedDir = targetParts.Length >= 3
-            && targetParts[0].Equals(StoreFolder, StringComparison.OrdinalIgnoreCase)
-            && targetParts[1].Equals("mods", StringComparison.OrdinalIgnoreCase);
+        var targetDirFull = Path.GetDirectoryName(targetIniPath) ?? string.Empty;
+        var inManagedDir = !target.IsManual && !target.IsLegacy;
 
         var conflicts = new List<Dx12ModItem>();
         foreach (var other in allMods)
@@ -2339,12 +2536,16 @@ public sealed class Dx12ModService
                 continue;
             }
 
-            var sameManagedFolder = inManagedDir && GetPosixParent(otherNorm).Equals(targetDir, StringComparison.Ordinal);
+            var otherIniPath = D3dxIniParser.ResolveIncludePath(game, other.IncludePath);
+            var otherDirFull = Path.GetDirectoryName(otherIniPath) ?? string.Empty;
+            var sameManagedFolder = inManagedDir
+                && !other.IsManual && !other.IsLegacy
+                && !string.IsNullOrEmpty(targetDirFull)
+                && string.Equals(otherDirFull, targetDirFull, StringComparison.OrdinalIgnoreCase);
             var sameCharacter = !target.IsUtility && !other.IsUtility
                 && target.Character != Uncategorized
                 && string.Equals(other.Character, target.Character, StringComparison.Ordinal);
 
-            var otherIniPath = Path.Combine(game, other.IncludePath);
             var otherIniText = File.Exists(otherIniPath)
                 ? D3dxIniParser.DecodeUtf8(File.ReadAllBytes(otherIniPath))
                 : string.Empty;
@@ -2414,8 +2615,8 @@ public sealed class Dx12ModService
             return;
         }
 
-        var targetIniPath = Path.GetFullPath(Path.Combine(game, target.IncludePath.Replace('/', Path.DirectorySeparatorChar)));
-        if (!IsPathInside(game, targetIniPath) || !File.Exists(targetIniPath))
+        var targetIniPath = D3dxIniParser.ResolveIncludePath(game, target.IncludePath);
+        if (!IsManagedOrGamePath(game, targetIniPath) || !File.Exists(targetIniPath))
         {
             return;
         }
@@ -2429,11 +2630,8 @@ public sealed class Dx12ModService
         }
 
         var targetNorm = D3dxIniParser.NormalizeIncludeKey(target.IncludePath);
-        var targetDir = GetPosixParent(targetNorm);
-        var targetParts = targetDir.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        var inManagedDir = targetParts.Length >= 3
-            && targetParts[0].Equals(StoreFolder, StringComparison.OrdinalIgnoreCase)
-            && targetParts[1].Equals("mods", StringComparison.OrdinalIgnoreCase);
+        var targetDirFull = Path.GetDirectoryName(targetIniPath) ?? string.Empty;
+        var inManagedDir = !target.IsManual && !target.IsLegacy;
 
         var targetDesc = D3dxIniParser.ExtractOverrideTargetDescriptors(targetIniText, excludePassiveVariableProbes: true);
         var targetUpgradedText = ConverterV4.Emit.V4IniCodeGenerator.UpgradeInstalledIniWithSkinActiveGuard(targetIniText);
@@ -2460,13 +2658,17 @@ public sealed class Dx12ModService
             {
                 continue;
             }
-            if (inManagedDir && GetPosixParent(otherNorm).Equals(targetDir, StringComparison.Ordinal))
+            var otherIniPath = D3dxIniParser.ResolveIncludePath(game, other.IncludePath);
+            var otherDirFull = Path.GetDirectoryName(otherIniPath) ?? string.Empty;
+            if (inManagedDir
+                && !other.IsManual && !other.IsLegacy
+                && !string.IsNullOrEmpty(targetDirFull)
+                && string.Equals(otherDirFull, targetDirFull, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
 
-            var otherIniPath = Path.GetFullPath(Path.Combine(game, other.IncludePath.Replace('/', Path.DirectorySeparatorChar)));
-            if (!IsPathInside(game, otherIniPath) || !File.Exists(otherIniPath))
+            if (!IsManagedOrGamePath(game, otherIniPath) || !File.Exists(otherIniPath))
             {
                 continue;
             }
@@ -2542,7 +2744,7 @@ public sealed class Dx12ModService
 
         return ExecuteWithLock(game, () =>
         {
-            var storeMods = Path.Combine(game, StoreFolder, "mods");
+            var storeMods = GetModsRoot(game);
             Directory.CreateDirectory(storeMods);
             using var archiveSession = PackageArchiveSession.Open(zipPath, storeMods);
             var pkg = InspectPackage(archiveSession.Members, Path.GetFileNameWithoutExtension(zipPath));
@@ -2606,7 +2808,7 @@ public sealed class Dx12ModService
                     catch { }
                 }
                 var oldDestEntry = Path.Combine(destination, oldEntryRel.Replace('/', Path.DirectorySeparatorChar));
-                var oldIncluded = D3dxIniParser.ToWindowsIncludePath(Path.GetRelativePath(game, oldDestEntry));
+                var oldIncluded = BuildIncludePath(game, oldDestEntry);
                 wasAlreadyEnabled = activeIncludeKeys.Contains(D3dxIniParser.NormalizeIncludeKey(oldIncluded));
             }
             else if (supersededDir is not null)
@@ -2626,7 +2828,7 @@ public sealed class Dx12ModService
                     catch { }
                 }
                 var supDestEntry = Path.Combine(supersededDir, supEntryRel.Replace('/', Path.DirectorySeparatorChar));
-                supersededIncluded = D3dxIniParser.ToWindowsIncludePath(Path.GetRelativePath(game, supDestEntry));
+                supersededIncluded = BuildIncludePath(game, supDestEntry);
                 wasAlreadyEnabled = activeIncludeKeys.Contains(D3dxIniParser.NormalizeIncludeKey(supersededIncluded));
             }
             var legacyPath = Path.Combine(game, LegacyIni);
@@ -2734,7 +2936,7 @@ public sealed class Dx12ModService
                 if (adopt)
                 {
                     var destEntry = Path.Combine(destination, pkg.EntryRelativePosix.Replace('/', Path.DirectorySeparatorChar));
-                    var included = D3dxIniParser.ToWindowsIncludePath(Path.GetRelativePath(game, destEntry));
+                    var included = BuildIncludePath(game, destEntry);
                     var updated = D3dxIniParser.ChangeIncludeBytes(
                         D3dxIniParser.ChangeIncludeBytes(mainBytes, LegacyIni, enabled: false),
                         included,
@@ -2834,7 +3036,7 @@ public sealed class Dx12ModService
 
         return ExecuteWithLock(game, () =>
         {
-            var managedDir = Path.GetFullPath(Path.Combine(game, StoreFolder, "mods", mod.Id));
+            var managedDir = Path.GetFullPath(Path.Combine(GetModsRoot(game), mod.Id));
             var recordPath = Path.Combine(managedDir, InstallRecordName);
             if (!File.Exists(recordPath))
             {
@@ -2910,7 +3112,7 @@ public sealed class Dx12ModService
                 return new ModOperationResult(true, $"已从 d3dx.ini 取消挂载手动配置：{mod.IncludePath}。{disableRes.Message}".Trim());
             }
 
-            var managedRoot = Path.GetFullPath(Path.Combine(game, StoreFolder, "mods"));
+            var managedRoot = GetModsRoot(game);
             var targetDir = Path.GetFullPath(Path.Combine(managedRoot, mod.Id));
             if (!IsPathInside(managedRoot, targetDir) || !Directory.Exists(targetDir))
             {
@@ -2927,6 +3129,266 @@ public sealed class Dx12ModService
             Directory.Delete(targetDir, recursive: true);
             return new ModOperationResult(true, $"已卸载：{mod.Name}。{reloadHint}".Trim());
         });
+    }
+
+    public ModMigrationResult MigrateInstalledMods(
+        string gameDirectory,
+        string sourceModsDirectory,
+        string targetModsDirectory)
+    {
+        var game = ValidateGameDirectory(gameDirectory);
+        if (string.IsNullOrWhiteSpace(sourceModsDirectory) || string.IsNullOrWhiteSpace(targetModsDirectory))
+        {
+            return new ModMigrationResult(false, 0, 0, 0, "原目录或新目录路径无效。");
+        }
+
+        var sourceRoot = Path.GetFullPath(sourceModsDirectory.Trim());
+        var targetRoot = Path.GetFullPath(targetModsDirectory.Trim());
+        if (AreSameDirectory(sourceRoot, targetRoot))
+        {
+            return new ModMigrationResult(true, 0, 0, 0, "原目录与新目录相同，无需迁移。");
+        }
+
+        if (IsPathInside(sourceRoot, targetRoot) || IsPathInside(targetRoot, sourceRoot))
+        {
+            return new ModMigrationResult(false, 0, 0, 0, "新目录不能与原目录互相嵌套，请选择独立目录后再迁移。");
+        }
+
+        if (_launcher.GetRunningGamePids().Count > 0)
+        {
+            return new ModMigrationResult(false, 0, 0, 0, "请先完全退出《绝区零》，再迁移已安装的 Mod 目录。");
+        }
+
+        if (!Directory.Exists(sourceRoot))
+        {
+            return new ModMigrationResult(true, 0, 0, 0, "原目录不存在，无需迁移。");
+        }
+
+        return ExecuteWithLock(game, () =>
+        {
+            var candidates = Directory.GetDirectories(sourceRoot)
+                .OrderBy(d => d, StringComparer.OrdinalIgnoreCase)
+                .Where(d => ModIdRegex.IsMatch(Path.GetFileName(d)) && File.Exists(Path.Combine(d, InstallRecordName)))
+                .ToList();
+
+            if (candidates.Count == 0)
+            {
+                return new ModMigrationResult(true, 0, 0, 0, "原目录中没有需要迁移的已安装 Mod。");
+            }
+
+            Directory.CreateDirectory(targetRoot);
+
+            var mainPath = Path.Combine(game, "d3dx.ini");
+            var prevMainBytes = File.Exists(mainPath) ? File.ReadAllBytes(mainPath) : [];
+            var updatedMainBytes = prevMainBytes;
+            var rawActiveIncludes = prevMainBytes.Length > 0
+                ? D3dxIniParser.GetRawIncludePaths(D3dxIniParser.DecodeUtf8(prevMainBytes))
+                : [];
+
+            var suspendedFile = GetCaptureSuspendedFilePath(game);
+            var suspendedList = ReadSuspendedCaptureIncludes(game);
+            var suspendedChanged = false;
+
+            var userIniPath = Path.Combine(game, "d3dx_user.ini");
+            var userIniChanged = false;
+            var userIniText = File.Exists(userIniPath)
+                ? D3dxIniParser.DecodeUtf8(File.ReadAllBytes(userIniPath))
+                : string.Empty;
+
+            var migratedCount = 0;
+            var skippedCount = 0;
+            var updatedIncludeCount = 0;
+            var warnings = new List<string>();
+
+            foreach (var srcDir in candidates)
+            {
+                var id = Path.GetFileName(srcDir);
+                var destDir = Path.Combine(targetRoot, id);
+                if (Directory.Exists(destDir))
+                {
+                    skippedCount++;
+                    warnings.Add($"跳过 {id}：新目录中已存在同名文件夹（已保留原目录副本）。");
+                    continue;
+                }
+
+                string? entryRel = null;
+                try
+                {
+                    var record = JsonSerializer.Deserialize<InstallRecord>(
+                        File.ReadAllText(Path.Combine(srcDir, InstallRecordName)),
+                        JsonOptions);
+                    if (!string.IsNullOrWhiteSpace(record?.Entry))
+                    {
+                        entryRel = D3dxIniParser.ValidateMemberPath(record.Entry);
+                    }
+                }
+                catch
+                {
+                    // Move folder anyway even if metadata couldn't be parsed for include update.
+                }
+
+                try
+                {
+                    MoveDirectoryWithCrossVolumeFallback(srcDir, destDir);
+                    migratedCount++;
+                }
+                catch (Exception ex)
+                {
+                    skippedCount++;
+                    warnings.Add($"迁移 {id} 失败：{ex.Message}");
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(entryRel))
+                {
+                    continue;
+                }
+
+                var entryWin = entryRel.Replace('/', Path.DirectorySeparatorChar);
+                var oldIniFull = Path.GetFullPath(Path.Combine(srcDir, entryWin));
+                var newIniFull = Path.GetFullPath(Path.Combine(destDir, entryWin));
+                var newInclude = BuildIncludePath(game, newIniFull);
+
+                // Replace any active include referencing the old INI path (relative or absolute).
+                var matchedOldIncludes = rawActiveIncludes
+                    .Where(raw => string.Equals(
+                        D3dxIniParser.ResolveIncludePath(game, raw),
+                        oldIniFull,
+                        StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                if (matchedOldIncludes.Count > 0)
+                {
+                    foreach (var oldRaw in matchedOldIncludes)
+                    {
+                        updatedMainBytes = D3dxIniParser.ChangeIncludeBytes(updatedMainBytes, oldRaw, enabled: false);
+                    }
+                    updatedMainBytes = D3dxIniParser.ChangeIncludeBytes(updatedMainBytes, newInclude, enabled: true);
+                    updatedIncludeCount++;
+                }
+
+                // Update suspended capture-mode includes so exiting capture mode restores the new path.
+                for (var i = 0; i < suspendedList.Count; i++)
+                {
+                    var resolved = D3dxIniParser.ResolveIncludePath(game, suspendedList[i]);
+                    if (string.Equals(resolved, oldIniFull, StringComparison.OrdinalIgnoreCase))
+                    {
+                        suspendedList[i] = newInclude;
+                        suspendedChanged = true;
+                    }
+                }
+
+                // Preserve wardrobe/persist variable keys in d3dx_user.ini if namespace changed.
+                if (!string.IsNullOrEmpty(userIniText))
+                {
+                    var oldNs = D3dxIniParser.ResolveUserConfigNamespace(game, oldIniFull);
+                    var newNs = D3dxIniParser.ResolveUserConfigNamespace(game, newIniFull);
+                    if (!string.Equals(oldNs, newNs, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var oldPrefix = $@"$\{oldNs}\";
+                        var newPrefix = $@"$\{newNs}\";
+                        var replacedText = ReplaceUserIniNamespacePrefix(userIniText, oldPrefix, newPrefix);
+                        if (!string.Equals(replacedText, userIniText, StringComparison.Ordinal))
+                        {
+                            userIniText = replacedText;
+                            userIniChanged = true;
+                        }
+                    }
+                }
+            }
+
+            if (prevMainBytes.Length > 0 && !updatedMainBytes.AsSpan().SequenceEqual(prevMainBytes))
+            {
+                SaveD3dxConfig(game, prevMainBytes, updatedMainBytes, allowLive: false);
+            }
+
+            if (suspendedChanged)
+            {
+                WriteSuspendedCaptureIncludes(suspendedFile, suspendedList);
+            }
+
+            if (userIniChanged)
+            {
+                var prevUserBytes = File.ReadAllBytes(userIniPath);
+                AtomicReplaceFile(userIniPath, EncodeSameBom(prevUserBytes, userIniText));
+            }
+
+            var message = skippedCount == 0
+                ? $"已迁移 {migratedCount} 个 Mod 到新目录（同步更新 {updatedIncludeCount} 条 d3dx.ini 引用）。"
+                : $"已迁移 {migratedCount} 个 Mod（跳过 {skippedCount} 个，同步更新 {updatedIncludeCount} 条 d3dx.ini 引用）。{string.Join(" ", warnings)}";
+
+            return new ModMigrationResult(
+                Success: migratedCount > 0 || skippedCount == 0,
+                MigratedCount: migratedCount,
+                SkippedCount: skippedCount,
+                UpdatedIncludeCount: updatedIncludeCount,
+                Message: message,
+                Warnings: warnings.Count > 0 ? warnings : null);
+        });
+    }
+
+    private static void MoveDirectoryWithCrossVolumeFallback(string sourceDir, string destinationDir)
+    {
+        var srcRoot = Path.GetPathRoot(Path.GetFullPath(sourceDir));
+        var dstRoot = Path.GetPathRoot(Path.GetFullPath(destinationDir));
+        if (string.Equals(srcRoot, dstRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            Directory.Move(sourceDir, destinationDir);
+            return;
+        }
+
+        CopyDirectoryRecursive(sourceDir, destinationDir);
+        Directory.Delete(sourceDir, recursive: true);
+    }
+
+    private static void CopyDirectoryRecursive(string sourceDir, string destinationDir)
+    {
+        try
+        {
+            Directory.CreateDirectory(destinationDir);
+            foreach (var file in Directory.EnumerateFiles(sourceDir))
+            {
+                var targetFile = Path.Combine(destinationDir, Path.GetFileName(file));
+                File.Copy(file, targetFile, overwrite: false);
+            }
+
+            foreach (var subDir in Directory.EnumerateDirectories(sourceDir))
+            {
+                var targetSub = Path.Combine(destinationDir, Path.GetFileName(subDir));
+                CopyDirectoryRecursive(subDir, targetSub);
+            }
+        }
+        catch
+        {
+            if (Directory.Exists(destinationDir))
+            {
+                try { Directory.Delete(destinationDir, recursive: true); } catch { }
+            }
+            throw;
+        }
+    }
+
+    private static string ReplaceUserIniNamespacePrefix(string userIniText, string oldPrefix, string newPrefix)
+    {
+        var oldLower = oldPrefix.ToLowerInvariant();
+        var newLower = newPrefix.ToLowerInvariant();
+        var lines = userIniText.Split('\n');
+        var changed = false;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var rawLine = lines[i];
+            var hasCr = rawLine.EndsWith('\r');
+            var line = hasCr ? rawLine[..^1] : rawLine;
+            var trimmedStart = line.TrimStart();
+            if (trimmedStart.StartsWith(oldPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                var indentLen = line.Length - trimmedStart.Length;
+                lines[i] = line[..indentLen] + newLower + trimmedStart[oldLower.Length..] + (hasCr ? "\r" : string.Empty);
+                changed = true;
+            }
+        }
+
+        return changed ? string.Join('\n', lines) : userIniText;
     }
 
     private static readonly Regex SharedQuadUncoveredSkipSectionRegex = new(
@@ -2995,14 +3457,14 @@ public sealed class Dx12ModService
         }
     }
 
-    public static int SanitizeInstalledModsSharedQuadSkips(string gameDirectory)
+    public static int SanitizeInstalledModsSharedQuadSkips(string gameDirectory, string? customModsDirectory = null)
     {
         if (string.IsNullOrWhiteSpace(gameDirectory))
         {
             return 0;
         }
 
-        var modsRoot = Path.Combine(Path.GetFullPath(gameDirectory.Trim()), StoreFolder, "mods");
+        var modsRoot = ResolveModsRoot(gameDirectory, customModsDirectory);
         if (!Directory.Exists(modsRoot))
         {
             return 0;
@@ -3027,7 +3489,7 @@ public sealed class Dx12ModService
         return ExecuteWithLock(game, () =>
         {
             EnsureSharedCoreFiles(game);
-            var sanitizedMods = SanitizeInstalledModsSharedQuadSkips(game);
+            var sanitizedMods = SanitizeInstalledModsSharedQuadSkips(game, _installedModsDirectory);
             var mainPath = Path.Combine(game, "d3dx.ini");
             var previous = File.ReadAllBytes(mainPath);
             var text = D3dxIniParser.DecodeUtf8(previous);
@@ -3137,8 +3599,8 @@ public sealed class Dx12ModService
                             continue;
                         }
 
-                        var targetIniPath = Path.GetFullPath(Path.Combine(game, winInc));
-                        if (!IsPathInside(game, targetIniPath) || !File.Exists(targetIniPath))
+                        var targetIniPath = D3dxIniParser.ResolveIncludePath(game, winInc);
+                        if (!IsManagedOrGamePath(game, targetIniPath) || !File.Exists(targetIniPath))
                         {
                             continue;
                         }
@@ -3519,8 +3981,8 @@ public sealed class Dx12ModService
             EnsureSharedCoreFiles(game);
             if (!string.IsNullOrWhiteSpace(mod.IncludePath))
             {
-                var fullModIni = Path.GetFullPath(Path.Combine(game, mod.IncludePath.Replace('/', Path.DirectorySeparatorChar)));
-                if (IsPathInside(game, fullModIni))
+                var fullModIni = D3dxIniParser.ResolveIncludePath(game, mod.IncludePath);
+                if (IsManagedOrGamePath(game, fullModIni))
                 {
                     SanitizeSharedQuadUncoveredSkipInIni(fullModIni);
                 }

@@ -27,6 +27,8 @@ public sealed class WorkerRequest
     public bool TriggerHotReload { get; set; }
     public string? SkinId { get; set; }
     public Dictionary<string, string>? MixPartSources { get; set; }
+    public string? SourceModsDirectory { get; set; }
+    public string? InstalledModsDirectory { get; set; }
     public List<string>? ProbeSkipHashes { get; set; }
 }
 
@@ -47,7 +49,17 @@ public sealed class ElevationService
 
     public async Task<ModOperationResult> ExecuteAsync(WorkerRequest request, CancellationToken ct = default)
     {
-        if (!_modService.NeedsElevation(request.GameDirectory))
+        if (request.InstalledModsDirectory is null && !string.IsNullOrWhiteSpace(_modService.ConfiguredInstalledModsDirectory))
+        {
+            request.InstalledModsDirectory = _modService.ConfiguredInstalledModsDirectory;
+        }
+
+        var needsElev = _modService.NeedsElevation(request.GameDirectory)
+            || (request.Action.Equals("migrate-mods", StringComparison.OrdinalIgnoreCase)
+                && (Dx12ModService.NeedsElevationForDirectory(request.SourceModsDirectory)
+                    || Dx12ModService.NeedsElevationForDirectory(request.InstalledModsDirectory)));
+
+        if (!needsElev)
         {
             return await Task.Run(() => ExecuteDirectly(_modService, request), ct);
         }
@@ -107,6 +119,10 @@ public sealed class ElevationService
                     request.GameDirectory,
                     request.ProbeSkipHashes ?? [],
                     request.TriggerHotReload),
+                "migrate-mods" => ToOperationResult(service.MigrateInstalledMods(
+                    request.GameDirectory,
+                    request.SourceModsDirectory ?? string.Empty,
+                    request.InstalledModsDirectory ?? Dx12ModService.ResolveModsRoot(request.GameDirectory))),
                 _ => new ModOperationResult(false, $"未知的操作类型：{request.Action}")
             };
         }
@@ -116,6 +132,9 @@ public sealed class ElevationService
         }
     }
 
+    private static ModOperationResult ToOperationResult(ModMigrationResult result) =>
+        new(result.Success, result.Message, Warnings: result.Warnings);
+
     public static int RunWorkerEntrypoint(string requestJsonPath, string resultJsonPath)
     {
         ModOperationResult outcome;
@@ -124,7 +143,9 @@ public sealed class ElevationService
             var reqJson = File.ReadAllText(requestJsonPath, Encoding.UTF8);
             var req = JsonSerializer.Deserialize<WorkerRequest>(reqJson, JsonOptions)
                 ?? throw new InvalidOperationException("提权任务参数无效。");
-            var service = new Dx12ModService(characterCatalogPath: req.CharacterCatalogPath);
+            var service = new Dx12ModService(
+                characterCatalogPath: req.CharacterCatalogPath,
+                installedModsDirectory: req.InstalledModsDirectory);
             outcome = ExecuteDirectly(service, req);
         }
         catch (Exception ex)

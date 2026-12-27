@@ -682,7 +682,7 @@ internal static class IrVerificationPass
                 .Replace("dxgi_format_", string.Empty);
             var indices = Dx11AssetUpgrader.ReadIndices(vfs.ReadBytes(ibNode.ResolvedVfsPath), srcFmt);
 
-            foreach (var op in DrawLoweringPass.EnumerateAllOps(dp.Operations))
+            foreach (var op in EnumeratePrimaryOps(dp.Operations))
             {
                 if (op is DrawIndexedOp { Count: { } count } di)
                 {
@@ -707,7 +707,7 @@ internal static class IrVerificationPass
             {
                 // Verify non-empty explicit drawindexed index references fit inside replacement SkinnedOut vertex buffer.
                 // Report author off-by-few tail indices as Warning so existing DX12-compatible mods keep converting.
-                foreach (var op in DrawLoweringPass.EnumerateAllOps(dp.Operations))
+                foreach (var op in EnumeratePrimaryOps(dp.Operations))
                 {
                     if (op is not DrawIndexedOp { Count: > 0 } di) continue;
                     var end = Math.Min(indices.Length, di.Start + di.Count.Value);
@@ -725,6 +725,29 @@ internal static class IrVerificationPass
                             break;
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Enumerates operations belonging to the consumer draw's primary IB/VB scope, skipping
+    /// <see cref="BorrowedSo0ScopeOp"/> subtrees whose drawindexed calls target the producer's IB/VB.
+    /// </summary>
+    private static IEnumerable<LoweredDrawOp> EnumeratePrimaryOps(IEnumerable<LoweredDrawOp> ops)
+    {
+        foreach (var op in ops)
+        {
+            if (op is BorrowedSo0ScopeOp)
+            {
+                continue;
+            }
+            yield return op;
+            if (op is IfChainOp chain)
+            {
+                foreach (var br in chain.Branches)
+                {
+                    foreach (var inner in EnumeratePrimaryOps(br.Body)) yield return inner;
                 }
             }
         }

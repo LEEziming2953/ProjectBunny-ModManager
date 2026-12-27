@@ -227,7 +227,8 @@ public sealed class ProjectBunnyRuntimeService
         string sourceUrl,
         string? httpProxy = null,
         CancellationToken ct = default,
-        string? proxyMode = null)
+        string? proxyMode = null,
+        int downloadThreadCount = ParallelHttpDownloader.DefaultThreadCount)
     {
         if (string.IsNullOrWhiteSpace(sourceUrl)
             || !Uri.TryCreate(sourceUrl.Trim(), UriKind.Absolute, out var uri)
@@ -238,13 +239,13 @@ public sealed class ProjectBunnyRuntimeService
 
         try
         {
-            return await DownloadRuntimeSingleAsync(uri, httpProxy, ct, proxyMode).ConfigureAwait(false);
+            return await DownloadRuntimeSingleAsync(uri, httpProxy, ct, proxyMode, downloadThreadCount).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException
             && string.Equals(sourceUrl.Trim(), AppSettings.DefaultRuntimeDownloadUrl, StringComparison.OrdinalIgnoreCase))
         {
             var fallbackUri = new Uri(AppSettings.FallbackRuntimeDownloadUrl);
-            return await DownloadRuntimeSingleAsync(fallbackUri, httpProxy, ct, proxyMode).ConfigureAwait(false);
+            return await DownloadRuntimeSingleAsync(fallbackUri, httpProxy, ct, proxyMode, downloadThreadCount).ConfigureAwait(false);
         }
     }
 
@@ -252,7 +253,8 @@ public sealed class ProjectBunnyRuntimeService
         Uri uri,
         string? httpProxy,
         CancellationToken ct,
-        string? proxyMode)
+        string? proxyMode,
+        int downloadThreadCount)
     {
         using var handler = NetworkProxyHelper.CreateHttpHandler(proxyMode, httpProxy, allowAutoRedirect: true);
         using var client = new HttpClient(handler)
@@ -331,16 +333,18 @@ public sealed class ProjectBunnyRuntimeService
         Directory.CreateDirectory(tempDir);
         var tempFile = Path.Combine(tempDir, "runtime-download" + ext);
 
-        using (var resp = await client.GetAsync(downloadUri, HttpCompletionOption.ResponseHeadersRead, ct))
+        try
         {
-            if (!resp.IsSuccessStatusCode)
-            {
-                throw new InvalidOperationException($"下载运行时失败（HTTP {(int)resp.StatusCode}）：{downloadUri}");
-            }
-
-            await using var src = await resp.Content.ReadAsStreamAsync(ct);
-            await using var dst = File.Create(tempFile);
-            await src.CopyToAsync(dst, ct);
+            await ParallelHttpDownloader.DownloadToFileAsync(
+                client,
+                downloadUri.AbsoluteUri,
+                tempFile,
+                threadCount: downloadThreadCount,
+                ct: ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new InvalidOperationException($"下载运行时失败（{ex.Message}）：{downloadUri}", ex);
         }
 
         // Validate that the downloaded file actually contains a valid PE d3d12.dll before asking for UAC.

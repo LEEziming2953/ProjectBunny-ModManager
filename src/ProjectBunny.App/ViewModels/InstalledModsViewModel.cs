@@ -150,7 +150,7 @@ public sealed partial class InstalledModCardVm : InstalledListRowVm
     [RelayCommand]
     private void OpenIni()
     {
-        var full = Path.Combine(_parent.GameDirectory, Model.IncludePath);
+        var full = D3dxIniParser.ResolveIncludePath(_parent.GameDirectory, Model.IncludePath);
         AppState.OpenFileWithDefaultApp(full);
     }
 
@@ -819,7 +819,8 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                 var (downloaded, label) = await _state.Runtime.DownloadRuntimeToTempAsync(
                     url,
                     _state.Settings.HttpProxy,
-                    proxyMode: _state.Settings.ResolvedProxyMode);
+                    proxyMode: _state.Settings.ResolvedProxyMode,
+                    downloadThreadCount: _state.Settings.ResolvedDownloadThreadCount);
                 localSource = downloaded;
                 tempFile = downloaded;
                 sourceTag = Loc.Pick($"在线下载 ({label})", $"Online ({label})");
@@ -1102,8 +1103,8 @@ public sealed partial class InstalledModsViewModel : ObservableObject
                     $"确定要从 d3dx.ini 移除手动挂载项「{card.Name}」吗？\n\n（仅取消挂载，不会删除你的本地文件。）",
                     $"Remove manual include \"{card.Name}\" from d3dx.ini?\n\n(Your local files will NOT be deleted.)")
                 : Loc.Pick(
-                    $"确定要卸载「{card.Name}」吗？\n\n这会先停用该 Mod（如已启用），并删除 DX12ModManager\\mods\\{card.Id} 目录。",
-                    $"Uninstall \"{card.Name}\"?\n\nThis will disable the mod if enabled and delete DX12ModManager\\mods\\{card.Id}.");
+                    $"确定要卸载「{card.Name}」吗？\n\n这会先停用该 Mod（如已启用），并删除目录：\n{card.Model.InstalledDirectory ?? Path.Combine(_state.ModService.GetModsRoot(GameDirectory), card.Id)}",
+                    $"Uninstall \"{card.Name}\"?\n\nThis will disable the mod if enabled and delete:\n{card.Model.InstalledDirectory ?? Path.Combine(_state.ModService.GetModsRoot(GameDirectory), card.Id)}");
 
         var confirm = MessageBox.Show(
             promptText,
@@ -1185,7 +1186,8 @@ public sealed partial class InstalledModsViewModel : ObservableObject
             fullPreview,
             GameDirectory,
             _state.Settings.CharacterCatalogPath,
-            req => _state.Elevation.ExecuteAsync(req))
+            req => _state.Elevation.ExecuteAsync(req),
+            _state.Settings.InstalledModsDirectory)
         {
             Owner = Application.Current.MainWindow
         };

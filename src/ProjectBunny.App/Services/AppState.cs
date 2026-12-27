@@ -42,7 +42,11 @@ public sealed class AppState : IDisposable
         Settings = SettingsService.Load();
         PipeClient = new ProjectBunnyPipeClient();
         Launcher = new GameLauncherService();
-        ModService = new Dx12ModService(PipeClient, Launcher, Settings.CharacterCatalogPath);
+        ModService = new Dx12ModService(
+            PipeClient,
+            Launcher,
+            Settings.CharacterCatalogPath,
+            installedModsDirectory: Settings.InstalledModsDirectory);
         Elevation = new ElevationService(ModService);
         Staging = new StagingQueueService();
         SkillInstaller = new SkillInstallerService(customSkillsRoot: SettingsService.Profile.IsolatedSkillsRoot);
@@ -92,7 +96,11 @@ public sealed class AppState : IDisposable
     {
         Settings = updated;
         SettingsService.Save(Settings);
-        ModService = new Dx12ModService(PipeClient, Launcher, Settings.CharacterCatalogPath);
+        ModService = new Dx12ModService(
+            PipeClient,
+            Launcher,
+            Settings.CharacterCatalogPath,
+            installedModsDirectory: Settings.InstalledModsDirectory);
         Elevation = new ElevationService(ModService);
 
         if (rebuildNetworkClient)

@@ -620,6 +620,92 @@ public sealed class V4Phase5StaticSlotTruthTests : IDisposable
         Assert.Contains(@"Resource\PB\Diffuse = ref ResourceBodyDiff", portIni);
         Assert.Contains(@"Resource\PB\MaterialMap = ref ResourceBodyMat", portIni);
         Assert.DoesNotContain(@"Resource\PB\LightMap = ref ResourceBodyLight", portIni);
+        Assert.Contains(@"$\PB\skip_lightmap = 1", portIni);
+        Assert.Contains("hash = 6ca74992200d35ca", portIni);
+        Assert.Contains("hash = 1535d3f1a8b3e11f", portIni);
+        Assert.Contains("hash = fbbfc85f9f7cf461", portIni);
+    }
+
+    [Fact]
+    public void V4_EmitsOverworldCharColorAndOutlineShaderFilters_WhenSlotFixColorPredicateUsed()
+    {
+        var modDir = Path.Combine(_tempRoot, "ow-char-filters");
+        Directory.CreateDirectory(modDir);
+
+        const string ini = """
+        [TextureOverrideBodyBlend]
+        hash = 8688f9f0
+        handling = skip
+        vb2 = ResourceBodyBlend
+        if DRAW_TYPE == 1
+            vb0 = ResourceBodyPos
+            draw = 3, 0
+        endif
+
+        [TextureOverrideBodyTexcoord]
+        hash = a41c9122
+        vb1 = ResourceBodyTex
+
+        [TextureOverrideBodyC]
+        hash = c0975bbf
+        match_first_index = 70746
+        ib = ResourceBodyIB
+        if !$\SlotFix\is_outline_shader
+            if $\SlotFix\is_color_shader
+                drawindexed = 3, 0, 0
+            else
+                drawindexed = 3, 0, 0
+            endif
+        endif
+
+        [ResourceBodyPos]
+        type = Buffer
+        stride = 40
+        filename = p.buf
+
+        [ResourceBodyBlend]
+        type = Buffer
+        stride = 32
+        filename = b.buf
+
+        [ResourceBodyTex]
+        type = Buffer
+        stride = 20
+        filename = t.buf
+
+        [ResourceBodyIB]
+        type = Buffer
+        format = DXGI_FORMAT_R32_UINT
+        filename = i.ib
+        """;
+
+        File.WriteAllText(Path.Combine(modDir, "mod.ini"), ini);
+        File.WriteAllBytes(Path.Combine(modDir, "p.buf"), new byte[3 * 40]);
+        File.WriteAllBytes(Path.Combine(modDir, "b.buf"), new byte[3 * 32]);
+        File.WriteAllBytes(Path.Combine(modDir, "t.buf"), new byte[3 * 20]);
+        File.WriteAllBytes(Path.Combine(modDir, "i.ib"), [0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]);
+
+        var outZip = Path.Combine(_tempRoot, "ow-char-filters-out.zip");
+        var profilesDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "profiles"));
+        var profileSvc = new CharacterProfileService(
+            [profilesDir],
+            userProfilesDirectory: Path.Combine(_tempRoot, "u2"),
+            remoteProfilesDirectory: Path.Combine(_tempRoot, "r2"));
+        var v4 = new ProjectBunny.Core.Services.ConverterV4.V4ConverterService(profileSvc);
+        var res = v4.ConvertToDx12Zip(modDir, outZip, new AutoConvertOptions());
+
+        Assert.True(res.Success, res.Message);
+        using var z = System.IO.Compression.ZipFile.OpenRead(outZip);
+        using var sr = new StreamReader(z.GetEntry("port_v2.ini")!.Open());
+        var portIni = sr.ReadToEnd();
+        Assert.Contains("hash = 36b2c3c37e57ca47", portIni);
+        Assert.Contains("hash = bfff786484e2c872", portIni);
+        Assert.Contains("hash = 32b7f5e35fa1f857", portIni);
+        Assert.Contains("hash = 1c472eb14974c127", portIni);
+        Assert.Contains("hash = 76cdc9a0f188b4e0", portIni);
+        Assert.Contains("hash = 6ca74992200d35ca", portIni);
+        Assert.Contains("hash = 1535d3f1a8b3e11f", portIni);
+        Assert.Contains("hash = fbbfc85f9f7cf461", portIni);
     }
 
     [Fact]

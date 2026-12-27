@@ -58,6 +58,12 @@
 | **KB-047** | 上身胸口爆模拉丝成尖锐三角面，而下身/裙摆/头发/武器正常 | 源上身 IB 段仅写 `ResourceBodyVB = copy vb0` 且注释掉全部 `drawindexed`，被下身 IB 段中段借用；`Dx11ProfileMatcher` 未扫描 IB 段内的 `copy\|ref vb0` 别名，漏生成上身 PreSkin 致借用绘制错读下身顶点 | 已根治 | `daisymeow_miyabi_elegant_gown_-_simple_toggle_bc85d.zip`（星见雅） |
 | **KB-048** | 含 `namespace = ZZMI\*` 自定义子 INI 的 Mod 转换报错「调用了未定义的段落 `[CommandList_ns_ZZMI_*]`」 | `PreSkinPlanAssemblyPass.BuildUnifiedReachabilityClosure` 用 `!sec.Name.Contains("ZZMI")` 误过滤了扁平化后的 Mod 自建 `CommandList_ns_ZZMI_*` | 已根治 | `sunbringerdracaenechristmas_gb_base.7z`（德蕾琪娜圣诞） |
 | **KB-049** | Fexsc 物理抖动 Mod（`Motion.hlsl`）因 `copy vb0->Region(0, 640)` 物理 CS 被剪枝导致位置流断链；爱芮皮肤黑圈 | Fexsc 物理 CS 改 `StructuredBuffer` 零拷贝接 `Resource_Body_SkinnedOut` 后置挂入 `CommandList_PreSkin_Body`；爱芮 `aria.json` 补齐 `LightMap` DX11 哈希并收录三套皮肤双形态 | 物理范式已沉淀 / 指纹已根治 | `cowdreda_elkini_final_by_fexsc.zip`、`Aria皮肤上有黑圈.zip` |
+| **KB-050** | 混合 `so0` 跨部件借用角色上半身建模炸裂、下半身不生效 | 生产者源 IB 段为无 `drawindexed` 的纯 `handling = skip` 占位段，`Dx11ProfileMatcher` 误将其计入 `HasOwnMeshDraw` 且优先 `InlineVb1Texcoord` 错配；`IrVerificationPass` 未跳过 `BorrowedSo0ScopeOp` 触发假越界 | 已根治 | `奥菲斯魅魔-建模炸裂.zip` |
+| **KB-051** | 角色可调配件（头发/翅膀/尾巴/肩甲）或 DBMT 新格式注释导出 Mod 贴图退回原版 | 共享图集各部位指纹仅单部位收录 DX11 贴图哈希未跨等价类传播；DBMT `; <ibHash>_<idx>_<texHash>_Hash_<Slot>` 注释格式未纳入解析兜底 | 已根治 | `狩野樱Evelyn-贴图错误.zip`、`Alice -yyzj- V1贴图错误.rar`、`Alice_泳装皮 贴图错误.rar` |
+| **KB-052** | 半透明薄纱（`BodyC`）角色界面半透明正常，但大世界先后出现洋红/原版黑红蕾丝/不透明暗蓝纱 | `BodyC` 特殊半透明着色器在大世界使用独立主色（`1c472eb14974c127`/`76cdc9a0f188b4e0`）与描边（`fbbfc85f9f7cf461`）PS；缺失 `filter_index = 1/2` 契约导致 `if ps != 2 && ps != 4` 放行 `cull = none` 在描边 Pass 铺满正面，且 `skipPbSlots: ["LightMap"]` 需经 `$\PB\skip_lightmap` 透传到 `pb_core.ini` | 已根治 | `林德薇恩-夏日泳装.rar`（`BodyC`） |
+| **KB-053** | 跨部件 `copy vb0` 借用且同时启用 RabbitFX 的角色（如星见雅）补齐 PreSkin 后上身胸口依然撕裂爆模 | `BorrowedSo0ScopeOp` 借用子段继续走 `CommandList\PB\RFXDraw`（`scope = caller` 的 `RFXCutoutDepth/Color`），`d3d12.dll` 不捕获父段中段重绑的 `vb0 = Resource_*_SkinnedOut`，导致借用索引错读宿主顶点 | 已根治 | `daisymeow_miyabi_elegant_gown_-_simple_toggle_bc85d.zip` |
+| **KB-054** | 大世界水晶高跟鞋/半透明薄纱配件边缘出现严重纵向 TAA/DLSS 拖影虚影 | 3D caller-PSO `[CustomShader*]` 裸写 `blend = ADD BLEND_FACTOR INV_BLEND_FACTOR` 广播到全部 MRT（含延迟管线 `o1/o2/o3` 法线/材质/运动矢量），且从 RabbitFX 宿主调用时被误路由进 `CommandList\PB\RFXDraw` 覆盖自身混合状态 | 已根治 | `daisymeow_astra_wedding_dress_simple_toggle.zip`（`CustomShaderHeels`/`CustomShaderBra`） |
+| **KB-055** | LLMenuEXT 身材调整滑块（`RESIZE SLIDERS`）拖动无任何效果 | `PrecompileCallerBoundCopyBackMorphShaders` 仅预编译 `LLMEXT_RESIZE_SKIN.hlsl` 未接通输出：`cs-u5 = copy` 无 UAV 权限、`t52..t54` 未升为 `StructuredBuffer`、`CustomShader_Body/Part4_Skin` 仍读静态原文件且 `ByteAddressBuffer` 与 `R32_FLOAT` `RWBuffer` 不兼容 | 已根治 | `[LL] Remielle Ultimate Alpha - LEWDHAND Ver.zip` |
 
 ---
 
@@ -917,6 +923,104 @@
 
 ---
 
+### KB-050：混合 `so0` 跨部件借用 + 生产者无绘制 `handling = skip` 占位段导致上半身爆模
+
+- **实机症状**：
+  - `奥菲斯魅魔-建模炸裂.zip` 进游戏后上半身严重炸裂拉丝，下半身不生效。
+- **取证与排查过程**：
+  1. 源 INI 中生产者部位的 IB 段仅写 `handling = skip`（无 `drawindexed`），实际绘制全部在中段借用 `vb1` 后落在消费者 IB 段内。
+  2. `Dx11ProfileMatcher` 在匹配段时先按 `InlineVb1Texcoord` 抢配而非优先 `SectionName.Contains(draw.Dx11Hash)`，且 `HasOwnMeshDraw` 将无绘制 `handling = skip` 占位段误判为已有自身绘制，导致混合借用拆分失效；拆分后 `IrVerificationPass.CheckVertexAndIndexBounds` 又未跳过 `BorrowedSo0ScopeOp` 触发 `IR_DRAWINDEXED_OUT_OF_BOUNDS`。
+- **通用修复方案**：
+  - `Dx11ProfileMatcher.cs`：优先按 `SectionName.Contains(draw.Dx11Hash)` 匹配；`HasOwnMeshDraw` 排除无实际绘制语句的 `handling = skip` 占位段。
+  - `IrVerificationPass.cs`：新增 `EnumeratePrimaryOps`，主 IB/VB 越界校验跳过 `BorrowedSo0ScopeOp`（借用域自带独立 IB/VB 绑定）。
+  - 回归单测：`ConverterV4GraphCompilerTests.V4Converter_SplitsHybridSo0Borrow_WhenProducerHasDrawlessIbStubAndMidSectionBorrowedVb1`。
+- **适用边界**：所有跨部件混合 `so0` 借用且生产者仅留 `handling = skip` 占位段的 DX11 Mod。
+
+---
+
+### KB-051：共享图集等价类自动传播 & DBMT 哈希注释格式兜底
+
+- **实机症状**：
+  1. `狩野樱Evelyn-贴图错误.zip` 转换后主体正常，但头发、翅膀、尾巴、肩甲等可调配件贴图回退原版。
+  2. `Alice -yyzj- V1贴图错误.rar`、`Alice_泳装皮 贴图错误.rar` 多个子部件贴图错乱/回退原版。
+- **根本原因**：
+  1. 多个部件共用同一套角色图集时，指纹库往往只给其中一个部件登记了 `knownDx11TextureHashes`，其余共享图集部件漏登导致旧版 `this =` 纯贴图段无法关联。
+  2. 部分 DBMT 导出 Mod 使用 `; <ibHash>_<idx>_<texHash>_Hash_<SlotMap>` 注释格式，原解析器未覆盖该变体。
+- **通用修复方案**：
+  - `Dx11ProfileMatcher.cs`：新增 `BuildSharedAtlasGroups` 共享图集等价类构建与两阶段传播（汇总等价类 `KnownDx11TextureHashes` 池，并对等价类内无歧义的未建档 `SiblingTextures` 自动传播）；补充 DBMT `; <ibHash>_<idx>_<texHash>_Hash_<SlotMap>` 注释兜底解析。
+  - 更新 `profiles/evelyn-chevalier.json` 与 `profiles/alice-thymefield.json`。
+  - 回归单测：`ConverterV4GraphCompilerTests.V4Converter_PropagatesSharedAtlasTextures_AcrossEquivalenceGroupWithoutManualPerPartHashes`。
+- **适用边界**：所有多部件共享图集角色（无需再手工把同一批贴图哈希复制到每个部位），以及 DBMT 新版注释格式导出的 Mod。
+
+---
+
+### KB-052：大世界半透明薄纱（`BodyC`）ShaderOverride 契约缺失导致描边 Pass 铺满不透明正面
+
+- **实机症状**：
+  - `林德薇恩-夏日泳装.rar` 在角色界面薄纱（`BodyC`）呈正常透肉白蓝纱，但在大世界先后表现为：① 亮品红 `#FF00FF` → ② 原版黑红蕾丝 → ③ 不透明暗蓝绿纱（完全失去透肉感）。
+- **取证与排查过程**：
+  1. 通过 `pbmm capture --metadata` 抓取大世界 `FrameAnalysis-2026-12-27-111614/log.jsonl`，定位到 `BodyC`（`d2e39bd7`, `start_index=70746, index_count=192`）在大世界共有 3 次绘制：
+     - `call=785`（`ps=1c472eb14974c127`）：半透明主色 Pass 1（`t3=Diffuse`, `t4=Normal`, `t5=4x4 censor`, `t6/t7=BC6H_UF16`, `t10=depth`）；
+     - `call=791`（`ps=76cdc9a0f188b4e0`）：半透明主色 Pass 2（`t3=Diffuse`, `t4=Normal`, `t5/t6=BC6H_UF16`, `t14=depth`）；
+     - `call=797`（`vs=46caa70b543c6cf0`, `ps=fbbfc85f9f7cf461`）：**大世界半透明描边 Pass**（无 Normal，`t2=Diffuse`, `t3/t4=BC6H_UF16`, `t5=1024x32 ramp`, `t6=depth`）。
+  2. 同帧 `BodyA` 主色与描边 PS 分别为 `32b7f5e35fa1f857` 与 `1535d3f1a8b3e11f`。
+  3. 此前 `ZzzShaderContractCatalog` 仅登记了角色界面的 `ShaderOverride`（`36b2c3c37e57ca47`/`bfff786484e2c872` → `filter_index = 1`，`6ca74992200d35ca` → `filter_index = 2`），大世界这批着色器全部落为 `ps == 0`：
+     - 导致薄纱 `if ps != 2 && ps != 4` 无法跳过描边 Pass `fbbfc85f9f7cf461`；
+     - 且 `if ps == 1 || ps == 3` 落入 `else` 分支执行带 `cull = none`（无 `depth_write_mask = ZERO`）的 `CustomShader`，关闭了描边 Pass 原有的正面剔除，直接把暗色不透明描边着色器画满整个薄纱正面，遮盖了底层半透明主色 Pass。
+  4. 同时 `BodyC` 的 `skipPbSlots: ["LightMap"]` 需要通过 `$\PB\skip_lightmap = 1` 透传给 `pb_core.ini`，避免 `ps-t5/t6` 覆写 `BC6H_UF16` 槽位。
+- **通用修复方案**：
+  - `ZzzShaderContractCatalog.cs` & `V4DrawEmitter.cs`：将大世界角色主色 PS（`32b7f5e35fa1f857`、`1c472eb14974c127`、`76cdc9a0f188b4e0` → `filter_index = 1`）与大世界角色描边 PS（`1535d3f1a8b3e11f`、`fbbfc85f9f7cf461` → `filter_index = 2`）正式合入全局着色器契约目录，所有转换产物自动发射对应 `[ShaderOverride_PS_*]`。
+  - `Dx12ModService.cs`（`pb_core.ini`）& `V4DrawEmitter.cs` & `PortIniValidator.cs`：新增共享变量 `$\PB\skip_lightmap` 并在 `skipPbSlots: ["LightMap"]` 部位绘制前后自动置位/复位；`pb_core.ini` 新增 `ps-t6 == 53/54/56` 描边分支（置 `$pb_is_outline_pass = 1` 并按 `$skip_lightmap` 安全绑定 `ps-t2/t3/t4`）。
+  - 回归单测：`V4Phase5StaticSlotTruthTests.V4_ExternalDeltaTime_AndBodyCSkipLightMap_LowerCleanly`、`V4_EmitsOverworldCharColorAndOutlineShaderFilters_WhenSlotFixColorPredicateUsed`。
+- **适用边界**：所有含 `$\SlotFix\is_color_shader` / `$\SlotFix\is_outline_shader` 或 `cull = none` 半透明薄纱/披风/裙摆的 DX11 Mod，在角色界面与大世界统一生效。
+
+---
+
+### KB-053：`BorrowedSo0ScopeOp` 跨部件借用段与 `CommandList\PB\RFXDraw` 冲突致上身持续撕裂
+
+- **实机症状**：
+  - `daisymeow_miyabi_elegant_gown_-_simple_toggle_bc85d.zip`（星见雅）在 KB-047 补齐 `TextureOverride_PreSkin_Hair` 与中段 `vb0 = Resource_Hair_SkinnedOut` 切换后，进游戏上身胸口仍然撕裂成大片粉色三角面，而下身腿部/黑丝/裙摆完全正常。
+- **根本原因**：
+  - 宿主段 `TextureOverride_Body_BodyA_2Draw` 启用了 RabbitFX，`DrawLoweringPass` 在 `BorrowedSo0ScopeOp` 中段切换 `vb0`/`ib` 后仍将借用绘制路由到 `CommandList\PB\RFXDraw`（内部调用 `scope = caller` 的 `CustomShader\PB\RFXCutoutDepth / RFXCutoutColor`）。
+  - `d3d12.dll` 的 `scope = caller` `CustomShader`（`DX12ShaderOverrideRuntime.cpp` / `DX12IaReplacement.h`）不会捕获父 `[TextureOverride]` 中段重绑的 `vb0`/`ib`，导致上身借用绘制仍以宿主下身 `Resource_Body_SkinnedOut` 作为 `vb0` 渲染。
+- **通用修复方案**：
+  - `DrawLoweringPass.cs`：`BorrowedSo0ScopeOp` 内部固定 `EnableRabbitFxRouting = false`，借用子段统一走直接 `drawindexed` 以正确生效中段 `vb0 = Resource_*_SkinnedOut` 与借用 IB（实机验证星见雅上身撕裂彻底消失）。
+- **适用边界**：所有跨部件 `so0`/`vb0` 借用且宿主段启用了 RabbitFX 的 DX11 Mod。
+
+---
+
+### KB-054：3D `BLEND_FACTOR` `[CustomShader*]` 裸 `blend =` 污染大世界运动矢量致鞋子虚影
+
+- **实机症状**：
+  - `daisymeow_astra_wedding_dress_simple_toggle.zip`（耀嘉音婚纱）在大世界下水晶高跟鞋（`[CustomShaderHeels]`）边缘出现明显灰色纵向拖影虚影；若粗暴加 `depth_write_mask = zero` + `write_mask[2/3] = 0`，延迟管线中悬空在背景地砖前的鞋跟又会整块消失。
+- **根本原因**：
+  1. 源 INI 的 `[CustomShaderHeels]` / `[CustomShaderBra]` 写了裸 `blend = ADD BLEND_FACTOR INV_BLEND_FACTOR`，在 DX12 下会广播到全部 8 个渲染目标（`o0..o7`），将大世界延迟渲染 GBuffer 的 `o1/o2/o3`（法线 / 材质 / 运动矢量）一起做 50% 混合，破坏运动矢量从而触发 TAA/DLSS 虚影。
+  2. 同时宿主段启用了 RabbitFX，`DrawLoweringPass` 将 `[CustomShader*]` 内的 `drawindexed` 误路由成 `run = CommandList\PB\RFXDraw`，切去 `RFXCutoutDepth/Color` 覆盖了自身的 `BLEND_FACTOR` 混合状态。
+- **通用修复方案**：
+  - `V3ScheduleEmitter.SanitizeCallerBlendCustomShader`：对无显式 `blend[N]`/`write_mask[N]` 的 3D caller-PSO 裸 `blend = ... BLEND_FACTOR ...` 自动展开为 `scope = caller` + `blend[0]/alpha[0] = <expr>` + `blend[1..3] = disable`（保留深度写入与 `o1..o3` 完整法线/运动矢量，仅对 `o0` 做半透明混合）。
+  - `DrawLoweringPass.cs`：`CustomShader*` 辅助段不启用 `EnableRabbitFxRouting`，始终保留直接 `drawindexed` 以尊重自身 PSO 状态覆盖。
+  - 回归单测：`Dx11ConverterPipelineStageTests` 断言 `BLEND_FACTOR` 展开为 `blend[0]/alpha[0]` + `blend[1..3] = disable`。
+- **适用边界**：所有使用裸 `blend = ADD BLEND_FACTOR INV_BLEND_FACTOR` 的 3D 半透明鞋/饰品/薄纱 `[CustomShader*]` Mod。
+
+---
+
+### KB-055：Caller-Bound Copy-Back `RWBuffer<float>` 身材变形 CS 自动闭环接入 PreSkin
+
+- **实机症状**：
+  - `[LL] Remielle Ultimate Alpha - LEWDHAND Ver.zip`（蕾米埃尔 `月夜密语`）2D 菜单换装正常，但打开 `RESIZE SLIDERS` 拖动 `Breasts` / `Ass & Pelvis` / `Thighs & Legs` / `Arms & Shoulders` / `Chest & Waist` 滑块身材无任何变化。
+- **根本原因**：
+  1. 源 Mod 使用 LLMenuEXT 静态骨骼缩放管线（`LLMEXT_RESIZE_SKIN.hlsl`），模式为 `cs-u5 = copy <BasePos>` → `run = ResizeModifier` → `<OutPos> = copy cs-u5`，输出 `RWBuffer<float>`（10 floats = 40B/顶点）并在 DX11 下由 SkeletonMerge 读取。
+  2. 原 V4 `PrecompileCallerBoundCopyBackMorphShaders` 仅编译了 `.cso`，留下 4 处断链：① `cs-u5 = copy` 与带 `filename =` 的 `<OutPos>` 无 DX12 `ALLOW_UNORDERED_ACCESS` 权限；② `t52/t53/t54` 保持 `type = Buffer` + `copy` 而非 `StructuredBuffer` 直绑；③ `_PreSkin` 残留 `stride = 40` 导致 `Buffer<float>` 仅读 1/10 长度；④ `CustomShader_Body/Part4_Skin` 仍读静态 `Resource_*_Position` 且 `generic_lbs_skin_raw40_dx12.cso`（`ByteAddressBuffer` RAW SRV）与 `DXGI_FORMAT_R32_FLOAT` `RWBuffer` 不兼容。
+- **通用修复方案**：
+  - 新增两个通用 SM6 着色器至 `bundled-skills/port-dx12-mods/shaders/`：
+    - `generic_copy_f32_dx12.{hlsl,cso}`（`Buffer<float>` → `RWBuffer<float>` 按 10 floats/顶点拷贝）；
+    - `generic_lbs_skin_f32_dx12.{hlsl,cso}`（以类型化 `Buffer<float>` 直读 `DXGI_FORMAT_R32_FLOAT` `RWBuffer` 执行 4 权重 LBS 蒙皮，零 RAW 视图格式冲突）。
+  - `PreSkinChainBuilder.PrecompileCallerBoundCopyBackMorphShaders`：自动解析 HLSL `StructuredBuffer` SRV 槽（升级 `type = StructuredBuffer` 并剥离 `copy`）与 `RWBuffer<float>` UAV 槽，识别 `cs-uN = copy <BasePos>` + `run = <Morph>` + `<OutPos> = copy cs-uN` 模板并自动改写为 `CustomShader_V4_CopyPos_*` → 直绑 `cs-uN = <OutPos>`，同时把 `<BasePos>` 设为纯 `DXGI_FORMAT_R32_FLOAT`（去 `stride = 40`）、`<OutPos>` 设为 `type = RWBuffer`。
+  - `PreSkinPlanAssemblyPass`：检测到部位源位置资源命中 `CopyBackMorphTargetsByOutPos` 时，自动将蒙皮着色器切为 `generic_lbs_skin_f32_dx12.cso`、输入 `cs-t0` 接 `<OutPos>`，并在对应 `[CommandList_PreSkin_<Part>]` 中注入 `run = <TransformCmdList>`。
+- **适用边界**：所有采用 `cs-uN = copy <BasePos>` + `RWBuffer<float>` 原地变形 + `<OutPos> = copy cs-uN` 模式的 LLMenuEXT ResizeSystem / 身材滑块 Mod（兼容同时启用 `MultiPartSkeleton` 的多部件骨架合并角色）。
+
+---
+
 ## 常见误报 / 原生预期行为（非转换器 Bug）
 
 排查新 Mod 时先排除以下已知的 DX11 原生行为或预期降级，避免重复查错：
@@ -930,6 +1034,8 @@
    - **验证方式**：在菜单卡片内点模式切换按钮切到 **Mode 1（Tint / 绝对染色）** 或 **Mode 2（Duotone）**，此时直接按 `wheel(Hue)` 绝对取色，成色与滑块条完全一致。
 3. **Modding Studio `Skin Gloss`（`skin_gloss.hlsl` 油光/水光）滑块无效果**：
    - **原因**：该效果是绑定到游戏 3D 网格绘制上的附加 PixelShader（`blend = ADD ONE ONE`, `depth_func = equal`），依赖 DX11 引擎 VS 插值与常量缓冲寄存器布局；Converter V4 按预期由 `UnsupportedEffectPruner` 安全剥离为 `PrunedGameCbCoupled`（避免在 DX12 PSO 签名不匹配时黑屏或崩溃）。同页的 **Skin Tone（肤色深浅/饱和/暖度/底色/亮度）** 走 Compute 烘焙，在 DX12 下完全可用。
+4. **DaisyMeow 等作者的 GameBanana `Simple Toggle` 免费精简版缺失上衣/黑丝等部位（如耀嘉音 `606260`、仪玄 `599967`）**：
+   - **原因**：作者制作免费精简版时直接从源 INI 的 `[Constants]` 与 `[KeySwap*]` 中删掉了对应 `$swapkeyN`（如耀嘉音 `$swapkey9` `bra` / `$swapkey10` `bra-Tulle`，仪玄 `$swapkey12` `stockings`），仅保留 `if $swapkeyN == 1` 分支，导致 DX11 与 DX12 原生默认均为 `0`（不绘制）。如需手动显示，将产物 `port_v2.ini` `[Constants]` 中对应 `global $swapkeyN = 0` 改为 `= 1` 即可。
 
 ---
 

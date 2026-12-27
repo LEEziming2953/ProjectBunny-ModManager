@@ -539,33 +539,95 @@ internal static class Dx11ProfileMatcher
             }
         }
 
+        // Build shared-atlas equivalence groups within this skin: non-Face parts whose `KnownDx11TextureHashes`
+        // overlap on any primary atlas slot (ps-t3 Diffuse / ps-t5 LightMap / ps-t6 MaterialMap, excluding global ps-t2)
+        // share the same UV texture atlas in-game (e.g. Evelyn Hair/Part3/Part4/Part5, Body/Part6).
+        var atlasGroupByPartId = BuildSharedAtlasGroups(bestSkin);
+
+        static HashSet<string> CollectAlreadyBoundSlots(IbDrawInfo d, CharacterPartProfile p, VbGroupInfo? v)
+        {
+            var bound = Dx11IniSyntax.CollectBoundPsSlots(d.Body, p.TextureSlotMap);
+            if (d.SiblingTextures is not null)
+            {
+                foreach (var (sk, _, _) in d.SiblingTextures)
+                {
+                    bound.Add(Dx11IniSyntax.ResolveTextureSlot(sk, p.TextureSlotMap));
+                }
+            }
+            if (v?.ExtraTextureBindings is not null)
+            {
+                foreach (var (sn, _) in v.ExtraTextureBindings)
+                {
+                    bound.Add($"ps-t{sn}");
+                }
+            }
+            return bound;
+        }
+
+        static string NormalizeClassicTexBody(string body) =>
+            Regex.Replace(
+                Regex.Replace(
+                    body,
+                    @"^[ \t]*(?:hash|filter_index|match_priority)[ \t]*=[^\r\n]*|;[^\r\n]*",
+                    string.Empty,
+                    RegexOptions.Multiline | RegexOptions.IgnoreCase),
+                @"\s+",
+                " ").Trim();
+
+        static List<string> DistinctNormalizedBodies(IEnumerable<string> hashes, Dictionary<string, string> bodies) =>
+            hashes
+                .Select(h => NormalizeClassicTexBody(bodies[h]))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+        static bool BodyMatchesSlotSemantics(string normSlot, string body) =>
+            normSlot.ToLowerInvariant() switch
+            {
+                "ps-t5" => Regex.IsMatch(body, @"(?<!High)(?:LightMap|LMap)\b", RegexOptions.IgnoreCase)
+                           && !Regex.IsMatch(body, @"(?:HighLightMap|MaterialMap|HMap|NormalMap)\b", RegexOptions.IgnoreCase),
+                "ps-t6" => Regex.IsMatch(body, @"(?:MaterialMap|HighLightMap|HMap)\b", RegexOptions.IgnoreCase)
+                           && !Regex.IsMatch(body, @"(?<!High)(?:LightMap|LMap)|NormalMap\b", RegexOptions.IgnoreCase),
+                "ps-t4" => Regex.IsMatch(body, @"(?:NormalMap|NMap)\b", RegexOptions.IgnoreCase),
+                "ps-t3" => Regex.IsMatch(body, @"(?:Diffuse|TieTu)\b", RegexOptions.IgnoreCase)
+                           && !Regex.IsMatch(body, @"(?:LightMap|LMap|HighLightMap|MaterialMap|HMap|NormalMap)\b", RegexOptions.IgnoreCase),
+                _ => false
+            };
+
         // Auto-distribute shared DX11 texture-hash overrides (`this = Resource...`) onto every matched 3D mesh part
-        // whose live-probed `KnownDx11TextureHashes` uses that exact DX11 texture hash (e.g. Legs sharing Body's `be85f061`!).
+        // whose live-probed `KnownDx11TextureHashes` (or its shared-atlas equivalence group) uses that exact DX11 texture hash.
         if (allClassicTexByHash.Count > 0)
         {
             foreach (var (draw, part, _, vg) in bestMatches)
             {
-                if (draw.IsNullIb || part.KnownDx11TextureHashes is not { Count: > 0 }) continue;
-                var alreadyBound = Dx11IniSyntax.CollectBoundPsSlots(draw.Body, part.TextureSlotMap);
-                if (draw.SiblingTextures is not null)
+                if (draw.IsNullIb || draw.IsSkipOnlyPreSkinProducer) continue;
+                var groupParts = atlasGroupByPartId.TryGetValue(part.PartId, out var gp) ? gp : [part];
+                var effectiveSlotHashes = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var member in groupParts)
                 {
-                    foreach (var (sk, _, _) in draw.SiblingTextures)
+                    if (member.KnownDx11TextureHashes is not { Count: > 0 }) continue;
+                    foreach (var (sKey, sHashes) in member.KnownDx11TextureHashes)
                     {
-                        alreadyBound.Add(Dx11IniSyntax.ResolveTextureSlot(sk, part.TextureSlotMap));
+                        var sNorm = Dx11IniSyntax.ResolveTextureSlot(sKey, part.TextureSlotMap);
+                        // Only pool primary atlas slots (ps-t3..ps-t6) across group peers; keep part-own slots as-is.
+                        if (!ReferenceEquals(member, part) && sNorm is not ("ps-t3" or "ps-t4" or "ps-t5" or "ps-t6"))
+                        {
+                            continue;
+                        }
+                        if (!effectiveSlotHashes.TryGetValue(sNorm, out var hSet))
+                        {
+                            hSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            effectiveSlotHashes[sNorm] = hSet;
+                        }
+                        foreach (var sh in sHashes) hSet.Add(sh);
                     }
                 }
-                if (vg?.ExtraTextureBindings is not null)
-                {
-                    foreach (var (sn, _) in vg.ExtraTextureBindings)
-                    {
-                        alreadyBound.Add($"ps-t{sn}");
-                    }
-                }
+                if (effectiveSlotHashes.Count == 0) continue;
+
+                var alreadyBound = CollectAlreadyBoundSlots(draw, part, vg);
 
                 var hashSlotSets = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-                foreach (var (sKey, sHashes) in part.KnownDx11TextureHashes)
+                foreach (var (sNorm, sHashes) in effectiveSlotHashes)
                 {
-                    var sNorm = Dx11IniSyntax.ResolveTextureSlot(sKey, part.TextureSlotMap);
                     foreach (var sh in sHashes)
                     {
                         if (!hashSlotSets.TryGetValue(sh, out var set))
@@ -577,39 +639,12 @@ internal static class Dx11ProfileMatcher
                     }
                 }
 
-                static List<string> DistinctNormalizedBodies(IEnumerable<string> hashes, Dictionary<string, string> bodies) =>
-                    hashes
-                        .Select(h => Regex.Replace(
-                            bodies[h],
-                            @"^[ \t]*(?:hash|filter_index|match_priority)[ \t]*=[^\r\n]*|;[^\r\n]*",
-                            string.Empty,
-                            RegexOptions.Multiline | RegexOptions.IgnoreCase))
-                        .Select(b => Regex.Replace(b, @"\s+", " ").Trim())
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToList();
-
-                static bool BodyMatchesSlotSemantics(string normSlot, string body) =>
-                    normSlot.ToLowerInvariant() switch
-                    {
-                        "ps-t5" => Regex.IsMatch(body, @"(?<!High)(?:LightMap|LMap)\b", RegexOptions.IgnoreCase)
-                                   && !Regex.IsMatch(body, @"(?:HighLightMap|MaterialMap|HMap|NormalMap)\b", RegexOptions.IgnoreCase),
-                        "ps-t6" => Regex.IsMatch(body, @"(?:MaterialMap|HighLightMap|HMap)\b", RegexOptions.IgnoreCase)
-                                   && !Regex.IsMatch(body, @"(?<!High)(?:LightMap|LMap)|NormalMap\b", RegexOptions.IgnoreCase),
-                        "ps-t4" => Regex.IsMatch(body, @"(?:NormalMap|NMap)\b", RegexOptions.IgnoreCase),
-                        "ps-t3" => Regex.IsMatch(body, @"(?:Diffuse|TieTu)\b", RegexOptions.IgnoreCase)
-                                   && !Regex.IsMatch(body, @"(?:LightMap|LMap|HighLightMap|MaterialMap|HMap|NormalMap)\b", RegexOptions.IgnoreCase),
-                        _ => false
-                    };
-
-                foreach (var (slotName, texHashes) in part.KnownDx11TextureHashes)
+                foreach (var (normSlot, texHashes) in effectiveSlotHashes)
                 {
-                    var normSlot = Dx11IniSyntax.ResolveTextureSlot(slotName, part.TextureSlotMap);
                     if (alreadyBound.Contains(normSlot)) continue;
                     // Phase 2.4 safety net: only auto-distribute when a single unambiguous texture hash in this
-                    // part's KnownDx11TextureHashes is overridden by the mod (or when multiple matched hashes are
-                    // 2048/1024 LOD aliases with identical override bodies). When cross-slot censor/LOD capture
-                    // duplicates pollute a slot (e.g. a ps-t6 hash also recorded in ps-t5), prefer hashes exclusive
-                    // to this slot first, then disambiguate by LightMap/MaterialMap/NormalMap/Diffuse semantics.
+                    // part's (or shared-atlas group's) KnownDx11TextureHashes is overridden by the mod (or when
+                    // multiple matched hashes are 2048/1024 LOD aliases with identical override bodies).
                     var hitHashes = texHashes
                         .Where(h => allClassicTexByHash.ContainsKey(h))
                         .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -642,6 +677,108 @@ internal static class Dx11ProfileMatcher
                     var hitHash = hitHashes[0];
                     draw.SiblingTextures?.Add((normSlot, allClassicTexByHash[hitHash], hitHash));
                     alreadyBound.Add(normSlot);
+                    attachedClassicXxmiCount++;
+                }
+            }
+        }
+
+        // DBMT / yyzj comment-tagged `this =` texture overrides: `; <ibHash>_<idx>_<texHash>_Hash_<SlotMap>.dds`
+        // Directly bind onto matching IB draws even when the DX11 texture hash is not yet catalogued in profiles/*.json.
+        if (allClassicTexByHash.Count > 0)
+        {
+            var dbmtByIbAndSlot = new Dictionary<(string IbHash, string Slot), (string Body, string Hash)>();
+            foreach (var (texHash, body) in allClassicTexByHash)
+            {
+                var dm = Regex.Match(
+                    body,
+                    @";\s*([0-9a-fA-F]{8})_\d+_[0-9a-fA-F]{8}_Hash_(DiffuseMap|LightMap|MaterialMap|HighLightMap|NormalMap)\b",
+                    RegexOptions.IgnoreCase);
+                if (!dm.Success) continue;
+                var ibHash = dm.Groups[1].Value.ToLowerInvariant();
+                var slot = dm.Groups[2].Value.ToLowerInvariant() switch
+                {
+                    "diffusemap" => "ps-t3",
+                    "normalmap" => "ps-t4",
+                    "lightmap" => "ps-t5",
+                    "materialmap" or "highlightmap" => "ps-t6",
+                    _ => string.Empty
+                };
+                if (string.IsNullOrEmpty(slot)) continue;
+                dbmtByIbAndSlot.TryAdd((ibHash, slot), (body, texHash));
+            }
+
+            if (dbmtByIbAndSlot.Count > 0)
+            {
+                foreach (var (draw, part, _, vg) in bestMatches)
+                {
+                    if (draw.IsNullIb || draw.IsSkipOnlyPreSkinProducer) continue;
+                    var candidateIbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (!string.IsNullOrWhiteSpace(draw.Dx11Hash)) candidateIbs.Add(draw.Dx11Hash.Trim().ToLowerInvariant());
+                    if (part.KnownDx11Hashes is not null)
+                    {
+                        foreach (var kh in part.KnownDx11Hashes)
+                        {
+                            if (!string.IsNullOrWhiteSpace(kh)) candidateIbs.Add(kh.Trim().ToLowerInvariant());
+                        }
+                    }
+                    if (candidateIbs.Count == 0) continue;
+
+                    var alreadyBound = CollectAlreadyBoundSlots(draw, part, vg);
+                    foreach (var ibh in candidateIbs)
+                    {
+                        foreach (var slot in new[] { "ps-t3", "ps-t4", "ps-t5", "ps-t6" })
+                        {
+                            if (alreadyBound.Contains(slot)) continue;
+                            if (dbmtByIbAndSlot.TryGetValue((ibh, slot), out var found))
+                            {
+                                draw.SiblingTextures?.Add((slot, found.Body, found.Hash));
+                                alreadyBound.Add(slot);
+                                attachedClassicXxmiCount++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Propagate classic `this =` SiblingTextures (e.g. legacy uncatalogued hashes attached via sequential
+        // CommandListSkinTexture association on one part) to sibling parts in the same shared-atlas group
+        // whenever all donors in the group agree on a single unambiguous override body for that slot.
+        var processedAtlasGroups = new HashSet<List<CharacterPartProfile>>(ReferenceEqualityComparer.Instance);
+        foreach (var groupParts in atlasGroupByPartId.Values)
+        {
+            if (groupParts.Count < 2 || !processedAtlasGroups.Add(groupParts)) continue;
+            var groupPartIds = groupParts.Select(p => p.PartId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var groupDraws = bestMatches
+                .Where(m => !m.Draw.IsNullIb && !m.Draw.IsSkipOnlyPreSkinProducer && groupPartIds.Contains(m.Part.PartId))
+                .ToList();
+            if (groupDraws.Count < 2) continue;
+
+            foreach (var targetSlot in new[] { "ps-t3", "ps-t4", "ps-t5", "ps-t6" })
+            {
+                var donors = new List<(string Body, string Hash, string NormBody)>();
+                foreach (var (d, p, _, _) in groupDraws)
+                {
+                    if (d.SiblingTextures is not { Count: > 0 }) continue;
+                    foreach (var (sk, body, texHash) in d.SiblingTextures)
+                    {
+                        if (string.IsNullOrWhiteSpace(texHash)) continue;
+                        var normSlot = Dx11IniSyntax.ResolveTextureSlot(sk, p.TextureSlotMap);
+                        if (!normSlot.Equals(targetSlot, StringComparison.OrdinalIgnoreCase)) continue;
+                        donors.Add((body, texHash, NormalizeClassicTexBody(body)));
+                    }
+                }
+
+                if (donors.Count == 0) continue;
+                var distinctNormBodies = donors.Select(x => x.NormBody).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (distinctNormBodies.Count != 1) continue;
+
+                var chosen = donors[0];
+                foreach (var (d, p, _, v) in groupDraws)
+                {
+                    var alreadyBound = CollectAlreadyBoundSlots(d, p, v);
+                    if (alreadyBound.Contains(targetSlot)) continue;
+                    d.SiblingTextures?.Add((targetSlot, chosen.Body, chosen.Hash));
                     attachedClassicXxmiCount++;
                 }
             }
@@ -1371,13 +1508,6 @@ internal static class Dx11ProfileMatcher
         }
         if (so0ProducerByAlias.Count == 0) return;
 
-        static bool HasOwnMeshDraw(IbDrawInfo d) =>
-            !d.IsNullIb
-            && (!string.IsNullOrEmpty(d.IndexResource)
-                || (!string.IsNullOrWhiteSpace(d.Body)
-                    && (Regex.IsMatch(d.Body, @"(?m)^\s*drawindexed\b", RegexOptions.IgnoreCase)
-                        || Regex.IsMatch(d.Body, @"(?m)^\s*ib[ \t]*=[ \t]*(?!null\b)\S+", RegexOptions.IgnoreCase))));
-
         static bool IsTextureHelperCommandList(string cmdName) =>
             cmdName.Equals("CommandListSkinTexture", StringComparison.OrdinalIgnoreCase)
             || cmdName.Contains("SlotFix", StringComparison.OrdinalIgnoreCase)
@@ -1385,6 +1515,23 @@ internal static class Dx11ProfileMatcher
             || cmdName.Contains(@"\ZZMI\", StringComparison.OrdinalIgnoreCase)
             || cmdName.Contains(@"\PB\", StringComparison.OrdinalIgnoreCase)
             || cmdName.Contains(@"\RabbitFX\", StringComparison.OrdinalIgnoreCase);
+
+        static bool HasOwnMeshDraw(IbDrawInfo d)
+        {
+            if (d.IsNullIb || d.IsSkipOnlyPreSkinProducer || string.IsNullOrWhiteSpace(d.Body))
+                return false;
+            if (Regex.IsMatch(d.Body, @"(?m)^\s*drawindexed\b", RegexOptions.IgnoreCase))
+                return true;
+            foreach (Match rm in Regex.Matches(d.Body, @"(?m)^\s*run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.IgnoreCase))
+            {
+                if (!IsTextureHelperCommandList(rm.Groups[1].Value.Trim()))
+                    return true;
+            }
+            // A non-skipping IB replacement lets the game's original draw execute; a `handling = skip`
+            // section with only `ib = ...` and zero draw calls is a drawless producer stub.
+            return !Regex.IsMatch(d.Body, @"(?m)^\s*handling[ \t]*=[ \t]*skip\b", RegexOptions.IgnoreCase)
+                && !string.IsNullOrEmpty(d.IndexResource);
+        }
 
         var occupiedPartIbs = curMatches
             .Where(m => HasOwnMeshDraw(m.Draw))
@@ -1687,22 +1834,24 @@ internal static class Dx11ProfileMatcher
             if (byStem is not null) return byStem;
         }
 
-        // 2b. Inline vb1 Texcoord resource match (e.g. SSMT/XXMI draws with vb1 = Resourcee7d37ae7Texcoord).
-        if (!string.IsNullOrEmpty(draw.InlineVb1Texcoord))
-        {
-            var byTexcoord = vbGroups.FirstOrDefault(v =>
-                v.SourceIni == draw.SourceIni
-                && string.Equals(v.TexcoordResource, draw.InlineVb1Texcoord, StringComparison.OrdinalIgnoreCase));
-            if (byTexcoord is not null) return byTexcoord;
-        }
-
-        // 2c. SSMT/XXMI convention where VB section name embeds the DX11 IB hash (e.g. TextureOverride_VB_e7d37ae7_e7d37ae7_Position).
+        // 2b. SSMT/XXMI convention where VB section name embeds the DX11 IB hash (e.g. TextureOverride_VB_e7d37ae7_e7d37ae7_Position).
+        // Must run BEFORE InlineVb1Texcoord so a hybrid section that borrows another part's vb1 mid-section
+        // still resolves to its own IB-matched VB group.
         if (!string.IsNullOrEmpty(draw.Dx11Hash))
         {
             var byIbInName = vbGroups.FirstOrDefault(v =>
                 v.SourceIni == draw.SourceIni
                 && v.SectionName.Contains(draw.Dx11Hash, StringComparison.OrdinalIgnoreCase));
             if (byIbInName is not null) return byIbInName;
+        }
+
+        // 2c. Inline vb1 Texcoord resource match (e.g. SSMT/XXMI draws with vb1 = Resourcee7d37ae7Texcoord).
+        if (!string.IsNullOrEmpty(draw.InlineVb1Texcoord))
+        {
+            var byTexcoord = vbGroups.FirstOrDefault(v =>
+                v.SourceIni == draw.SourceIni
+                && string.Equals(v.TexcoordResource, draw.InlineVb1Texcoord, StringComparison.OrdinalIgnoreCase));
+            if (byTexcoord is not null) return byTexcoord;
         }
 
         // 3. PartId keyword fallback within same INI (e.g. "Hair", "Body", "Legs", "Wings").
@@ -1714,6 +1863,85 @@ internal static class Dx11ProfileMatcher
         // 4. Single VB group in same INI fallback.
         var sameIniVbs = vbGroups.Where(v => v.SourceIni == draw.SourceIni).ToList();
         return sameIniVbs.Count == 1 ? sameIniVbs[0] : null;
+    }
+
+    private static Dictionary<string, List<CharacterPartProfile>> BuildSharedAtlasGroups(CharacterSkinProfile skin)
+    {
+        var result = new Dictionary<string, List<CharacterPartProfile>>(StringComparer.OrdinalIgnoreCase);
+        var eligible = skin.Parts
+            .Where(p => !p.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase)
+                && !p.PartId.Equals("FaceShadow", StringComparison.OrdinalIgnoreCase)
+                && p.KnownDx11TextureHashes is { Count: > 0 })
+            .ToList();
+        if (eligible.Count == 0) return result;
+
+        var parent = new int[eligible.Count];
+        for (var i = 0; i < parent.Length; i++) parent[i] = i;
+
+        int Find(int x)
+        {
+            while (parent[x] != x)
+            {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        }
+
+        void Union(int a, int b)
+        {
+            var ra = Find(a);
+            var rb = Find(b);
+            if (ra != rb) parent[rb] = ra;
+        }
+
+        // Only primary atlas identity slots (Diffuse / LightMap / MaterialMap) prove shared UV atlas membership;
+        // exclude global ps-t2 ramp/shadow textures and generic flat ps-t4 normal maps.
+        var ownerByAtlasHash = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < eligible.Count; i++)
+        {
+            var part = eligible[i];
+            foreach (var (slotKey, hashes) in part.KnownDx11TextureHashes!)
+            {
+                var normSlot = Dx11IniSyntax.ResolveTextureSlot(slotKey, part.TextureSlotMap);
+                if (normSlot is not ("ps-t3" or "ps-t5" or "ps-t6")) continue;
+                foreach (var h in hashes)
+                {
+                    if (string.IsNullOrWhiteSpace(h)) continue;
+                    var key = $"{normSlot}:{h.Trim()}";
+                    if (ownerByAtlasHash.TryGetValue(key, out var existingIdx))
+                    {
+                        Union(existingIdx, i);
+                    }
+                    else
+                    {
+                        ownerByAtlasHash[key] = i;
+                    }
+                }
+            }
+        }
+
+        var groupsByRoot = new Dictionary<int, List<CharacterPartProfile>>();
+        for (var i = 0; i < eligible.Count; i++)
+        {
+            var root = Find(i);
+            if (!groupsByRoot.TryGetValue(root, out var list))
+            {
+                list = [];
+                groupsByRoot[root] = list;
+            }
+            list.Add(eligible[i]);
+        }
+
+        foreach (var list in groupsByRoot.Values)
+        {
+            foreach (var part in list)
+            {
+                result[part.PartId] = list;
+            }
+        }
+
+        return result;
     }
 
     private static string ExtractHintTokens(string sourcePath, List<ParsedIniDoc> docs)
@@ -1735,20 +1963,20 @@ internal static class Dx11ProfileMatcher
             if (byStem is not null) return byStem;
         }
 
-        if (!string.IsNullOrEmpty(draw.InlineVb1Texcoord))
-        {
-            var byTc = vbGroups.FirstOrDefault(v =>
-                v.SourceIni == draw.SourceIni
-                && string.Equals(v.TexcoordResource, draw.InlineVb1Texcoord, StringComparison.OrdinalIgnoreCase));
-            if (byTc is not null) return byTc;
-        }
-
         if (!string.IsNullOrEmpty(draw.Dx11Hash))
         {
             var byIbInName = vbGroups.FirstOrDefault(v =>
                 v.SourceIni == draw.SourceIni
                 && v.SectionName.Contains(draw.Dx11Hash, StringComparison.OrdinalIgnoreCase));
             if (byIbInName is not null) return byIbInName;
+        }
+
+        if (!string.IsNullOrEmpty(draw.InlineVb1Texcoord))
+        {
+            var byTc = vbGroups.FirstOrDefault(v =>
+                v.SourceIni == draw.SourceIni
+                && string.Equals(v.TexcoordResource, draw.InlineVb1Texcoord, StringComparison.OrdinalIgnoreCase));
+            if (byTc is not null) return byTc;
         }
 
         return null;

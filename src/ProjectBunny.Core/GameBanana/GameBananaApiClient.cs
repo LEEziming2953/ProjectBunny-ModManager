@@ -113,7 +113,8 @@ public sealed class GameBananaApiClient : IDisposable
         GbModFile file,
         string pendingModsRoot,
         IProgress<DownloadProgressInfo>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int threadCount = ParallelHttpDownloader.DefaultThreadCount)
     {
         if (string.IsNullOrWhiteSpace(file.DownloadUrl))
         {
@@ -129,100 +130,98 @@ public sealed class GameBananaApiClient : IDisposable
         var finalArchivePath = Path.Combine(targetDir, safeFileName);
         var partPath = finalArchivePath + ".part";
 
-        progress?.Report(new DownloadProgressInfo(0, file.FileSize > 0 ? file.FileSize : null, 0, "正在连接下载服务器…"));
+        var knownTotal = file.FileSize > 0 ? file.FileSize : (long?)null;
+        progress?.Report(new DownloadProgressInfo(0, knownTotal, 0, "正在连接下载服务器…"));
 
-        using var response = await _http.GetAsync(file.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct);
-        response.EnsureSuccessStatusCode();
+        var parallelProgress = progress is null
+            ? null
+            : new Progress<ParallelDownloadProgress>(p =>
+            {
+                var stage = p.IsMultiThreaded && p.ActiveThreads > 1
+                    ? $"正在下载（{p.ActiveThreads} 线程）…"
+                    : "正在下载…";
+                progress.Report(new DownloadProgressInfo(p.BytesReceived, p.TotalBytes ?? knownTotal, p.BytesPerSecond, stage));
+            });
 
-        var totalBytes = response.Content.Headers.ContentLength ?? (file.FileSize > 0 ? file.FileSize : null);
-        long received = 0;
-        var sw = Stopwatch.StartNew();
-        var lastReportMs = 0L;
+        var dlResult = await ParallelHttpDownloader.DownloadToFileAsync(
+            _http,
+            file.DownloadUrl,
+            partPath,
+            threadCount: threadCount,
+            knownTotalBytes: knownTotal,
+            progress: parallelProgress,
+            ct: ct).ConfigureAwait(false);
 
-        using (var md5 = IncrementalHash.CreateHash(HashAlgorithmName.MD5))
+        var received = dlResult.BytesWritten;
+        var totalBytes = knownTotal is > 0 ? knownTotal : received;
+
+        progress?.Report(new DownloadProgressInfo(received, totalBytes, 0, "正在校验 MD5…"));
+        string actualMd5;
+        await using (var hashStream = new FileStream(partPath, FileMode.Open, FileAccess.Read, FileShare.Read, 131072, useAsync: true))
         {
-            await using (var remoteStream = await response.Content.ReadAsStreamAsync(ct))
-            await using (var localStream = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
-            {
-                var buffer = new byte[81920];
-                int read;
-                while ((read = await remoteStream.ReadAsync(buffer, ct)) > 0)
-                {
-                    await localStream.WriteAsync(buffer.AsMemory(0, read), ct);
-                    md5.AppendData(buffer, 0, read);
-                    received += read;
-
-                    var elapsedMs = sw.ElapsedMilliseconds;
-                    if (elapsedMs - lastReportMs >= 120 || (totalBytes is > 0 && received >= totalBytes))
-                    {
-                        lastReportMs = elapsedMs;
-                        var speed = elapsedMs > 0 ? received / (elapsedMs / 1000.0) : 0;
-                        progress?.Report(new DownloadProgressInfo(received, totalBytes, speed, "正在下载…"));
-                    }
-                }
-            }
-
-            var actualMd5 = Convert.ToHexString(md5.GetHashAndReset()).ToLowerInvariant();
-            var md5Verified = false;
-            if (!string.IsNullOrWhiteSpace(file.Md5Checksum))
-            {
-                if (!actualMd5.Equals(file.Md5Checksum.Trim(), StringComparison.OrdinalIgnoreCase))
-                {
-                    if (File.Exists(partPath)) File.Delete(partPath);
-                    throw new IOException($"文件 MD5 校验失败（期望 {file.Md5Checksum}，实际 {actualMd5}）。");
-                }
-                md5Verified = true;
-            }
-
-            File.Move(partPath, finalArchivePath, overwrite: true);
-
-            // Best-effort download cover thumbnail for offline display in PendingMods queue.
-            string? previewPath = null;
-            var coverUrl = mod.Images.FirstOrDefault()?.ThumbnailUrl;
-            if (!string.IsNullOrWhiteSpace(coverUrl))
-            {
-                progress?.Report(new DownloadProgressInfo(received, totalBytes ?? received, 0, "正在缓存封面预览图…"));
-                try
-                {
-                    var ext = Path.GetExtension(new Uri(coverUrl).AbsolutePath);
-                    if (string.IsNullOrWhiteSpace(ext) || ext.Length > 5) ext = ".jpg";
-                    previewPath = Path.Combine(targetDir, "preview" + ext.ToLowerInvariant());
-                    var imgBytes = await _http.GetByteArrayAsync(coverUrl, ct);
-                    await File.WriteAllBytesAsync(previewPath, imgBytes, ct);
-                }
-                catch
-                {
-                    previewPath = null;
-                }
-            }
-
-            var meta = new PendingModMetadata
-            {
-                SchemaVersion = 1,
-                Source = "gamebanana",
-                GameId = GameBananaConstants.ZzzGameId,
-                ModId = mod.Id,
-                Name = mod.Name,
-                Character = mod.DisplayCategory,
-                RootCategory = mod.RootCategoryName,
-                Submitter = mod.SubmitterName,
-                Version = mod.Version,
-                ProfileUrl = mod.ProfileUrl,
-                FileId = file.Id,
-                FileName = safeFileName,
-                FileSize = received,
-                Md5 = actualMd5,
-                DownloadedAtUtc = DateTimeOffset.UtcNow,
-                Status = PendingModStatus.Pending,
-                PreviewImage = previewPath is not null ? Path.GetFileName(previewPath) : null
-            };
-
-            var metaPath = Path.Combine(targetDir, StagingQueueService.MetaFileName);
-            await StagingQueueService.WriteMetadataAsync(metaPath, meta, ct);
-
-            progress?.Report(new DownloadProgressInfo(received, totalBytes ?? received, 0, "下载完成"));
-            return new DownloadedPendingMod(targetDir, finalArchivePath, metaPath, previewPath, md5Verified, received);
+            var hashBytes = await MD5.HashDataAsync(hashStream, ct).ConfigureAwait(false);
+            actualMd5 = Convert.ToHexString(hashBytes).ToLowerInvariant();
         }
+
+        var md5Verified = false;
+        if (!string.IsNullOrWhiteSpace(file.Md5Checksum))
+        {
+            if (!actualMd5.Equals(file.Md5Checksum.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                if (File.Exists(partPath)) File.Delete(partPath);
+                throw new IOException($"文件 MD5 校验失败（期望 {file.Md5Checksum}，实际 {actualMd5}）。");
+            }
+            md5Verified = true;
+        }
+
+        File.Move(partPath, finalArchivePath, overwrite: true);
+
+        // Best-effort download cover thumbnail for offline display in PendingMods queue.
+        string? previewPath = null;
+        var coverUrl = mod.Images.FirstOrDefault()?.ThumbnailUrl;
+        if (!string.IsNullOrWhiteSpace(coverUrl))
+        {
+            progress?.Report(new DownloadProgressInfo(received, totalBytes, 0, "正在缓存封面预览图…"));
+            try
+            {
+                var ext = Path.GetExtension(new Uri(coverUrl).AbsolutePath);
+                if (string.IsNullOrWhiteSpace(ext) || ext.Length > 5) ext = ".jpg";
+                previewPath = Path.Combine(targetDir, "preview" + ext.ToLowerInvariant());
+                var imgBytes = await _http.GetByteArrayAsync(coverUrl, ct);
+                await File.WriteAllBytesAsync(previewPath, imgBytes, ct);
+            }
+            catch
+            {
+                previewPath = null;
+            }
+        }
+
+        var meta = new PendingModMetadata
+        {
+            SchemaVersion = 1,
+            Source = "gamebanana",
+            GameId = GameBananaConstants.ZzzGameId,
+            ModId = mod.Id,
+            Name = mod.Name,
+            Character = mod.DisplayCategory,
+            RootCategory = mod.RootCategoryName,
+            Submitter = mod.SubmitterName,
+            Version = mod.Version,
+            ProfileUrl = mod.ProfileUrl,
+            FileId = file.Id,
+            FileName = safeFileName,
+            FileSize = received,
+            Md5 = actualMd5,
+            DownloadedAtUtc = DateTimeOffset.UtcNow,
+            Status = PendingModStatus.Pending,
+            PreviewImage = previewPath is not null ? Path.GetFileName(previewPath) : null
+        };
+
+        var metaPath = Path.Combine(targetDir, StagingQueueService.MetaFileName);
+        await StagingQueueService.WriteMetadataAsync(metaPath, meta, ct);
+
+        progress?.Report(new DownloadProgressInfo(received, totalBytes, 0, "下载完成"));
+        return new DownloadedPendingMod(targetDir, finalArchivePath, metaPath, previewPath, md5Verified, received);
     }
 
     public async Task<byte[]> DownloadImageBytesAsync(string url, CancellationToken ct = default)

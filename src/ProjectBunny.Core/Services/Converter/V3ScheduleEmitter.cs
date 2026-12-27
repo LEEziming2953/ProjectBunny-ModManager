@@ -19,20 +19,33 @@ internal static class V3ScheduleEmitter
         @"^([ \t]*)(?:blend|alpha)(?:\[\d+\])?[ \t]*=[ \t]*[^\r\n;]*\b(?:INV_)?SRC_ALPHA\b[^\r\n]*$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex BareCallerBlendFactorRegex = new(
+        @"^(\s*)blend\s*=\s*(.+BLEND_FACTOR.+)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     /// <summary>
-    /// Strips bare SRC_ALPHA/INV_SRC_ALPHA blend directives from 3D caller-PSO CustomShaders (no custom PS).
-    /// ZZZ native character pixel shaders do not output opacity in SV_Target0.a, and bare blend overrides
-    /// broadcast across all MRT targets in overworld GBuffer/MotionVector passes, causing translucent
-    /// body parts and severe DLSS/TAA motion ghosting. Explicit BLEND_FACTOR shaders are preserved.
+    /// Sanitizes 3D caller-PSO CustomShaders (no custom PS):
+    /// 1. Strips bare SRC_ALPHA/INV_SRC_ALPHA blend directives (ZZZ native character PS does not output opacity in SV_Target0.a).
+    /// 2. Scopes bare <c>blend = ... BLEND_FACTOR ...</c> to RT0 (<c>blend[0]</c>/<c>alpha[0]</c>) and disables blending on
+    ///    RT1..3 (<c>blend[1..3] = disable</c>) with <c>scope = caller</c>, so Overworld deferred GBuffer / MotionVector targets
+    ///    are not blended (which otherwise causes severe TAA/DLSS ghosting trails on translucent heels/accessories).
     /// </summary>
     internal static string SanitizeCallerBlendCustomShader(string body)
     {
-        if (string.IsNullOrEmpty(body) || !body.Contains("SRC_ALPHA", StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrEmpty(body)
+            || (!body.Contains("SRC_ALPHA", StringComparison.OrdinalIgnoreCase)
+                && !body.Contains("BLEND_FACTOR", StringComparison.OrdinalIgnoreCase)))
         {
             return body;
         }
 
+        var hasExplicitIndexedBlend = body.Contains("blend[", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("write_mask[", StringComparison.OrdinalIgnoreCase);
+        var hasScope = Regex.IsMatch(body, @"^\s*scope\s*=", RegexOptions.IgnoreCase | RegexOptions.Multiline);
+        var hasAlphaDirective = Regex.IsMatch(body, @"^\s*alpha(?:\[\d+\])?\s*=", RegexOptions.IgnoreCase | RegexOptions.Multiline);
+
         var lines = body.Split(["\r\n", "\n"], StringSplitOptions.None);
+        var output = new List<string>(lines.Length + 6);
         var changed = false;
         for (var i = 0; i < lines.Length; i++)
         {
@@ -40,6 +53,7 @@ internal static class V3ScheduleEmitter
             var trimmed = line.TrimStart();
             if (trimmed.StartsWith(';'))
             {
+                output.Add(line);
                 continue;
             }
 
@@ -47,12 +61,40 @@ internal static class V3ScheduleEmitter
                 && !line.Contains("BLEND_FACTOR", StringComparison.OrdinalIgnoreCase))
             {
                 var indent = line[..(line.Length - trimmed.Length)];
-                lines[i] = $"{indent}; [PB] stripped unsafe caller-PSO SRC_ALPHA blend (causes overworld translucency/DLSS ghosting): {trimmed}";
+                output.Add($"{indent}; [PB] stripped unsafe caller-PSO SRC_ALPHA blend (causes overworld translucency/DLSS ghosting): {trimmed}");
                 changed = true;
+                continue;
             }
+
+            if (!hasExplicitIndexedBlend)
+            {
+                var bfMatch = BareCallerBlendFactorRegex.Match(line);
+                if (bfMatch.Success)
+                {
+                    var indent = bfMatch.Groups[1].Value;
+                    var expr = bfMatch.Groups[2].Value.Trim();
+                    if (!hasScope)
+                    {
+                        output.Add($"{indent}scope = caller");
+                        hasScope = true;
+                    }
+                    output.Add($"{indent}blend[0] = {expr}");
+                    if (!hasAlphaDirective)
+                    {
+                        output.Add($"{indent}alpha[0] = {expr}");
+                    }
+                    output.Add($"{indent}blend[1] = disable");
+                    output.Add($"{indent}blend[2] = disable");
+                    output.Add($"{indent}blend[3] = disable");
+                    changed = true;
+                    continue;
+                }
+            }
+
+            output.Add(line);
         }
 
-        return changed ? string.Join(Environment.NewLine, lines) : body;
+        return changed ? string.Join(Environment.NewLine, output) : body;
     }
 
     public static BuiltPackageInfo EmitPackage(

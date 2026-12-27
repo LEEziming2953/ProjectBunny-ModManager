@@ -695,13 +695,14 @@ internal static class DrawLoweringPass
             }
 
             // Borrowed so0 draws attached to this draw plan (scoped so emitter binds producer vb0/vb1/vb2/vb3 + per-borrow IB/DrawRemap).
+            // NOTE: `CommandList\PB\RFXDraw` invokes `scope = caller` CustomShaders (`RFXCutoutDepth/Color`) which in d3d12.dll
+            // do not capture mid-section `vb0`/`ib` rebinds from the outer TextureOverride. Keep borrowed draws on direct
+            // `drawindexed` (`EnableRabbitFxRouting = false`) so the mid-section producer `vb0 = Resource_*_SkinnedOut` takes effect.
             var anyRfx = usesRabbitFx;
             for (var bi = 0; bi < dp.BorrowedSo0Draws.Count; bi++)
             {
                 var bPlan = dp.BorrowedSo0Draws[bi];
                 var bStmts = ParseSyntheticBody(bPlan.Draw.SectionName, bPlan.Draw.Body, bPlan.Draw.SourceIni);
-                var bUsesRfx = usesRabbitFx || BodyUsesRabbitFxTransitively(bStmts, callableStmts);
-                if (bUsesRfx) anyRfx = true;
 
                 var bIbRename = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 if (!string.IsNullOrEmpty(bPlan.Draw.IndexResource) && knownResources.Contains(bPlan.Draw.IndexResource))
@@ -716,7 +717,7 @@ internal static class DrawLoweringPass
                     ConditionalIbPrependedOps = null,
                     AppendDrawAutoAfterConditionalIb = false,
                     IbWrapperHasDrawAuto = false,
-                    EnableRabbitFxRouting = bUsesRfx,
+                    EnableRabbitFxRouting = false,
                     IsTopLevelDrawOverride = false,
                     InitialHasPendingPbSlots = false,
                     ScopePrefix = $"{part.PartId}:borrow:{bPlan.ProducerPart.PartId}",
@@ -726,7 +727,7 @@ internal static class DrawLoweringPass
                 var bOps = LowerSection(bStmts, bCtx).ToList();
                 if (!HasTransitiveDrawCallInOps(bOps, callableStmts) && bIbRename.Count > 0)
                 {
-                    bOps.Add(bUsesRfx ? new RfxDrawOp(null) : new DrawIndexedOp(null));
+                    bOps.Add(new DrawIndexedOp(null));
                 }
                 combinedOps.Add(new BorrowedSo0ScopeOp(bi, bOps));
             }
@@ -859,13 +860,18 @@ internal static class DrawLoweringPass
             }
 
             var isFaceHelper = faceCalledCmdLists.Contains(helperName);
-            var isRfxHelper = rfxCalledCmdLists.Contains(helperName)
-                || BodyUsesRabbitFxTransitively(hStmts, callableStmts);
+            var isCustomShaderHelper = helperName.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase);
+            // Caller-PSO `[CustomShader*]` helpers (e.g., BLEND_FACTOR heels/bra, cull=none) own their PSO state override
+            // and must execute direct `drawindexed`; routing them into `CommandList\PB\RFXDraw` invokes `RFXCutoutDepth/Color`
+            // which clobbers their blend/cull/depth state.
+            var isRfxHelper = !isCustomShaderHelper
+                && (rfxCalledCmdLists.Contains(helperName)
+                    || BodyUsesRabbitFxTransitively(hStmts, callableStmts));
             var isPureTexThisHelper = pureTexHelperSlotByName.TryGetValue(helperName, out var pureTexTargetSlot);
             var is3dHelper = isFaceHelper
                 || isRfxHelper
                 || drawOnly3dCmdLists.Contains(helperName)
-                || helperName.StartsWith("CustomShader", StringComparison.OrdinalIgnoreCase)
+                || isCustomShaderHelper
                 || ContainsAnyDrawOrTtlOrPbSlot(hStmts, callableStmts);
 
             var hCtx = new DrawLoweringContext(

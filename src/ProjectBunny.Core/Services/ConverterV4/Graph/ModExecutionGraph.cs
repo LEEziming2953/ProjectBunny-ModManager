@@ -20,6 +20,17 @@ internal sealed record V4PrecompiledShaderArtifact(
     byte[] Bytecode,
     bool IsSignedDxil);
 
+internal sealed record V4CopyBackMorphTarget(
+    string OutPosResource,
+    string BasePosResource,
+    string TransformCmdListName,
+    string CopyShaderName,
+    string MorphShaderName,
+    int UavSlot,
+    int VertexCount,
+    int FloatCount,
+    int Dispatch64);
+
 internal sealed record V4PreSkinMorphChain(
     string VbSectionName,
     string VbDx11Hash,
@@ -161,6 +172,7 @@ internal sealed class ModExecutionGraph
     public Dictionary<string, V4BonePaletteRewriteChain> BonePaletteRewriteChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<V4MultiPartSkeletonAssemblyChain> MultiPartSkeletonAssemblyChains { get; } = [];
     public Dictionary<string, V4VbStreamPreSkinChain> VbStreamPreSkinChainsByVbHash { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, V4CopyBackMorphTarget> CopyBackMorphTargetsByOutPos { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<V4OffscreenGraphicsBakePlan> HoistedOffscreenGraphicsBakes { get; } = [];
     public List<V4HoistedComputeTextureBakePlan> HoistedComputeTextureBakes { get; } = [];
     public List<IniSectionNode> EmittedCbvPatchShaderSections { get; } = [];

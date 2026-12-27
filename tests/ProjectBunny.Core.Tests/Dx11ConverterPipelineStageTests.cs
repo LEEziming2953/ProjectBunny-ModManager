@@ -2786,6 +2786,13 @@ public sealed class Dx11ConverterPipelineStageTests
             "drawindexed = 1200, 0, 0"
         ]);
         var sanitizedSafe = V3ScheduleEmitter.SanitizeCallerBlendCustomShader(safeBlendFactorBody);
-        Assert.Equal(safeBlendFactorBody, sanitizedSafe);
+        Assert.Contains("scope = caller", sanitizedSafe);
+        Assert.Contains("blend[0] = ADD BLEND_FACTOR INV_BLEND_FACTOR", sanitizedSafe);
+        Assert.Contains("alpha[0] = ADD BLEND_FACTOR INV_BLEND_FACTOR", sanitizedSafe);
+        Assert.Contains("blend[1] = disable", sanitizedSafe);
+        Assert.Contains("blend[2] = disable", sanitizedSafe);
+        Assert.Contains("blend[3] = disable", sanitizedSafe);
+        Assert.Contains("blend_factor[0] = 0.65", sanitizedSafe);
+        Assert.Contains("drawindexed = 1200, 0, 0", sanitizedSafe);
     }
 }

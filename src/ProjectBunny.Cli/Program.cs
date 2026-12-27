@@ -109,7 +109,7 @@ internal static class Program
         var gameDir = GetOption(args, "--game") ?? settings.GameDirectory;
         var pendingDir = GetOption(args, "--pending-dir") ?? GetOption(args, "--dir") ?? settings.ResolvedPendingModsDirectory;
 
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
         var health = modService.InspectHealth(gameDir);
         var installedCount = 0;
         var enabledCount = 0;
@@ -158,7 +158,7 @@ internal static class Program
     private static int HandleList(string[] args, AppSettings settings, bool jsonMode)
     {
         var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
         var mods = modService.ListMods(gameDir, settings.ResolvedPendingModsDirectory);
 
         if (jsonMode)
@@ -195,7 +195,7 @@ internal static class Program
         var sourceUrl = GetOption(args, "--source-url");
         var previewPath = GetOption(args, "--preview");
         var notes = GetOption(args, "--notes");
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
         var elevation = new ElevationService(modService);
 
         var res = await elevation.ExecuteAsync(new WorkerRequest
@@ -223,7 +223,7 @@ internal static class Program
         }
 
         var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
         var elevation = new ElevationService(modService);
 
         var res = await elevation.ExecuteAsync(new WorkerRequest
@@ -241,7 +241,7 @@ internal static class Program
     private static async Task<int> HandleRepairV3Async(string[] args, AppSettings settings, bool jsonMode)
     {
         var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
         var elevation = new ElevationService(modService);
 
         var res = await elevation.ExecuteAsync(new WorkerRequest
@@ -259,7 +259,7 @@ internal static class Program
     {
         var sub = (GetPositional(args, 0) ?? "status").ToLowerInvariant();
         var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
 
         if (sub is "status" or "get")
         {
@@ -311,7 +311,7 @@ internal static class Program
     {
         var sub = (GetPositional(args, 0) ?? "status").ToLowerInvariant();
         var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
 
         if (sub is "status" or "get")
         {
@@ -361,7 +361,7 @@ internal static class Program
     {
         var sub = (GetPositional(args, 0) ?? "status").ToLowerInvariant();
         var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
 
         if (sub is "status" or "get")
         {
@@ -452,7 +452,7 @@ internal static class Program
     private static int HandleReload(string[] args, AppSettings settings, bool jsonMode)
     {
         var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
         var res = modService.TriggerHotReload(gameDir);
         OutputResult(res, jsonMode);
         return res.Success ? 0 : 1;
@@ -465,7 +465,7 @@ internal static class Program
         var timeoutStr = GetOption(args, "--timeout");
         var timeoutSeconds = int.TryParse(timeoutStr, out var parsed) ? parsed : 35;
 
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
         var res = modService.CaptureFrame(gameDir, metadataOnly, timeoutSeconds);
         if (jsonMode)
         {
@@ -488,7 +488,7 @@ internal static class Program
         var outPath = GetOption(args, "--out");
         var includeRaw = HasFlag(args, "--include-raw");
 
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
         var res = modService.CaptureSkinProbe(gameDir, frames, timeoutSeconds, outPath);
         if (jsonMode)
         {
@@ -568,7 +568,7 @@ internal static class Program
             return 0;
         }
 
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
         var elevation = new ElevationService(modService);
 
         if (sub == "uninstall")
@@ -922,7 +922,12 @@ internal static class Program
                         Console.Error.Write($"\r{info.StageMessage} {info.Percentage:F1}% ({GbModFile.FormatBytes(info.BytesReceived)})    ");
                     });
 
-                var result = await client.DownloadModFileAsync(detail, selectedFile, pendingDir, progress);
+                var result = await client.DownloadModFileAsync(
+                    detail,
+                    selectedFile,
+                    pendingDir,
+                    progress,
+                    threadCount: settings.ResolvedDownloadThreadCount);
                 if (!jsonMode) Console.Error.WriteLine();
 
                 if (jsonMode)
@@ -1055,6 +1060,7 @@ internal static class Program
             {
                 Console.WriteLine($"配置文件: {settingsService.SettingsPath}");
                 Console.WriteLine($"GameDirectory: {settings.GameDirectory}");
+                Console.WriteLine($"InstalledModsDirectory: {(string.IsNullOrWhiteSpace(settings.InstalledModsDirectory) ? "(default) " + settings.ResolveInstalledModsDirectory() : settings.InstalledModsDirectory)}");
                 Console.WriteLine($"PendingModsDirectory: {settings.ResolvedPendingModsDirectory}");
                 Console.WriteLine($"GameLaunchArguments: {settings.GameLaunchArguments}");
                 Console.WriteLine($"LaunchGameAsAdmin: {settings.LaunchGameAsAdmin}");
@@ -1073,6 +1079,8 @@ internal static class Program
             var rest = args[1..];
             var game = GetOption(rest, "--game");
             if (game is not null) settings.GameDirectory = game;
+            var modsDir = GetOption(rest, "--mods-dir");
+            if (modsDir is not null) settings.InstalledModsDirectory = modsDir.Trim();
             var pending = GetOption(rest, "--pending-dir") ?? GetOption(rest, "--dir");
             if (pending is not null) settings.PendingModsDirectory = pending;
             var launchArgs = GetOption(rest, "--launch-args");
@@ -1111,7 +1119,7 @@ internal static class Program
             return 0;
         }
 
-        return Fail("用法：pbmm config get|set [--game <dir>] [--pending-dir <dir>] [--launch-args \"...\"] [--json]", jsonMode);
+        return Fail("用法：pbmm config get|set [--game <dir>] [--mods-dir <dir>] [--pending-dir <dir>] [--launch-args \"...\"] [--json]", jsonMode);
     }
 
     private static void OutputModList(GbPagedResult<GbModSummary> res, bool jsonMode)
@@ -1396,11 +1404,11 @@ internal static class Program
             var modId = GetPositional(args, 1)
                 ?? throw new InvalidOperationException("用法：pbmm profile extract <modId> --character <id> [--skin <skinId>] [--skin-name \"<name>\"] [--version 3.4.0] [--save] [--json]");
             var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
-            var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, profileService: profileSvc);
+            var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, profileService: profileSvc, installedModsDirectory: settings.InstalledModsDirectory);
             var mod = modService.ListMods(gameDir).FirstOrDefault(m => m.Id.Equals(modId, StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidOperationException($"找不到已安装的 Mod：{modId}");
 
-            var iniPath = Path.Combine(gameDir, mod.IncludePath);
+            var iniPath = D3dxIniParser.ResolveIncludePath(gameDir, mod.IncludePath);
             var iniText = D3dxIniParser.DecodeUtf8(File.ReadAllBytes(iniPath));
             var charId = GetOption(args, "--character") ?? CharacterProfileService.NormalizeId(mod.Character);
             var charName = GetOption(args, "--character-name") ?? mod.Character;
@@ -1444,7 +1452,7 @@ internal static class Program
                 var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
                 var frames = int.TryParse(GetOption(args, "--frames"), out var f) ? f : 2;
                 var outProbe = GetOption(args, "--out-probe");
-                var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, profileService: profileSvc);
+                var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, profileService: profileSvc, installedModsDirectory: settings.InstalledModsDirectory);
                 var probe = modService.CaptureSkinProbe(gameDir, frames: frames, timeoutSeconds: 20, outputJsonPath: outProbe);
                 if (!probe.Success || string.IsNullOrWhiteSpace(probe.RawJson))
                 {
@@ -1463,7 +1471,7 @@ internal static class Program
             else if (sub == "capture")
             {
                 var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
-                var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, profileService: profileSvc);
+                var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, profileService: profileSvc, installedModsDirectory: settings.InstalledModsDirectory);
                 var forceLegacy = HasFlag(args, "--legacy") || HasFlag(args, "--with-dds");
                 var health = modService.InspectHealth(gameDir);
                 if (!forceLegacy && health.LiveSkinProbeSupported == true)
@@ -1767,7 +1775,7 @@ internal static class Program
             if (HasFlag(args, "--install") || HasFlag(args, "--enable"))
             {
                 var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
-                var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+                var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
                 var elevation = new ElevationService(modService);
                 installRes = await elevation.ExecuteAsync(new WorkerRequest
                 {
@@ -1812,7 +1820,7 @@ internal static class Program
     {
         var sub = GetPositional(args, 0)?.ToLowerInvariant() ?? "show";
         var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
         var wardrobeSvc = new ModWardrobeService(modService);
 
         if (sub == "show")
@@ -1941,7 +1949,7 @@ internal static class Program
         var modId = GetPositional(args, 0)
             ?? throw new InvalidOperationException("用法：pbmm diagnose <modId> [--game <dir>] [--json]");
         var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
         var diagSvc = new ModDiagnosticService(modService);
         var report = diagSvc.Diagnose(gameDir, modId);
 
@@ -1966,7 +1974,7 @@ internal static class Program
             ?? throw new InvalidOperationException("用法：pbmm explain <modId> [--var $Skirt=0 ...] [--game <dir>] [--json]");
         var gameDir = RequireGameDir(GetOption(args, "--game") ?? settings.GameDirectory);
         var overrides = ParseVarOverrides(args);
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
         var diagSvc = new ModDiagnosticService(modService);
         var report = diagSvc.Explain(gameDir, modId, overrides);
 
@@ -2001,7 +2009,7 @@ internal static class Program
         var partSources = ParseKeyValuePairs(args, "--part");
         var enable = HasFlag(args, "--enable");
 
-        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath);
+        var modService = new Dx12ModService(characterCatalogPath: settings.CharacterCatalogPath, installedModsDirectory: settings.InstalledModsDirectory);
         var elevation = new ElevationService(modService);
         var res = await elevation.ExecuteAsync(new WorkerRequest
         {

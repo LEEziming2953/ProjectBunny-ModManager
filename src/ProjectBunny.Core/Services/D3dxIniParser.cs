@@ -226,6 +226,44 @@ public static partial class D3dxIniParser
         return GetRawIncludePaths(iniText).Any(p => p.Contains('/'));
     }
 
+    public static string ResolveIncludePath(string gameDirectory, string includePath)
+    {
+        var trimmed = (includePath ?? string.Empty).Trim().Trim('"');
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return string.IsNullOrWhiteSpace(gameDirectory) ? string.Empty : Path.GetFullPath(gameDirectory);
+        }
+
+        var normalized = trimmed.Replace('/', Path.DirectorySeparatorChar);
+        return Path.IsPathRooted(normalized)
+            ? Path.GetFullPath(normalized)
+            : Path.GetFullPath(Path.Combine(gameDirectory, normalized));
+    }
+
+    /// <summary>
+    /// Matches DX12 runtime MigotoIniLoaderPath::MakeRelativeNamespace (PathRelativePathToW
+    /// on the same drive root, falling back to full path across drives).
+    /// </summary>
+    public static string ResolveUserConfigNamespace(string gameDirectory, string includePath)
+    {
+        var fullGame = Path.GetFullPath(gameDirectory);
+        var fullTarget = ResolveIncludePath(fullGame, includePath);
+        if (string.IsNullOrEmpty(fullTarget))
+        {
+            return ToWindowsIncludePath(includePath);
+        }
+
+        var gameRoot = Path.GetPathRoot(fullGame);
+        var targetRoot = Path.GetPathRoot(fullTarget);
+        if (!string.IsNullOrEmpty(gameRoot)
+            && string.Equals(gameRoot, targetRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            return ToWindowsIncludePath(Path.GetRelativePath(fullGame, fullTarget));
+        }
+
+        return ToWindowsIncludePath(fullTarget);
+    }
+
     private static bool TryResolveIncludeFullPath(string gameDirectory, string rawInclude, out string fullPath)
     {
         fullPath = string.Empty;

@@ -136,13 +136,14 @@ internal static class V4DrawEmitter
             }
         }
 
-        // 5. Character Outline PS filter (`6ca74992200d35ca` -> filter_index = 2).
-        if (emittedFilterHashes.Add("6ca74992200d35ca"))
+        // 5. Character Outline PS filters (Character Menu + Overworld opaque/translucent -> filter_index = 2).
+        foreach (var contract in ZzzShaderContractCatalog.CharacterOutlineShaders)
         {
-            bodySb.AppendLine("[ShaderOverride_PS_CharOutline]");
-            bodySb.AppendLine("hash = 6ca74992200d35ca");
+            if (!emittedFilterHashes.Add(contract.ShaderHash)) continue;
+            bodySb.AppendLine($"[{contract.SectionName}]");
+            bodySb.AppendLine($"hash = {contract.ShaderHash}");
             bodySb.AppendLine("allow_duplicate_hash = true");
-            bodySb.AppendLine("filter_index = 2");
+            bodySb.AppendLine($"filter_index = {contract.FilterIndex}");
             bodySb.AppendLine();
         }
 
@@ -416,10 +417,20 @@ internal static class V4DrawEmitter
                 boundOps = PresentAndControlFlowPass.OptimizeDrawOps(boundOps);
             }
 
+            var skipLightMap = range.SkipPbSlots is { Count: > 0 }
+                && range.SkipPbSlots.Any(s => s.Equals("LightMap", StringComparison.OrdinalIgnoreCase));
             var opsText = LoweredDrawOpPrinter.PrintOps(boundOps);
             if (!string.IsNullOrWhiteSpace(opsText))
             {
+                if (skipLightMap)
+                {
+                    bodySb.AppendLine($"{Dx12ModService.SharedSkipLightMapVarName} = 1");
+                }
                 bodySb.AppendLine(opsText);
+                if (skipLightMap)
+                {
+                    bodySb.AppendLine($"{Dx12ModService.SharedSkipLightMapVarName} = 0");
+                }
             }
             bodySb.AppendLine();
         }

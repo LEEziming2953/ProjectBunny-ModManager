@@ -26,7 +26,7 @@ public sealed class ModWardrobeService
     {
         var game = _modService.ValidateGameDirectory(gameDirectory);
         var mod = FindMod(game, modId);
-        var iniPath = Path.GetFullPath(Path.Combine(game, mod.IncludePath));
+        var iniPath = D3dxIniParser.ResolveIncludePath(game, mod.IncludePath);
         if (!File.Exists(iniPath))
         {
             throw new InvalidOperationException($"找不到 Mod 入口配置文件：{mod.IncludePath}");
@@ -39,8 +39,9 @@ public sealed class ModWardrobeService
         var savedState = ReadStateFile(statePath);
 
         var userIniPath = Path.Combine(game, "d3dx_user.ini");
+        var userNamespace = D3dxIniParser.ResolveUserConfigNamespace(game, mod.IncludePath);
         var liveUserVars = File.Exists(userIniPath)
-            ? D3dxIniParser.ReadUserIniVariables(D3dxIniParser.DecodeUtf8(File.ReadAllBytes(userIniPath)), mod.IncludePath)
+            ? D3dxIniParser.ReadUserIniVariables(D3dxIniParser.DecodeUtf8(File.ReadAllBytes(userIniPath)), userNamespace)
             : new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
 
         var entries = new List<ModWardrobeVariableEntry>(specs.Count);
@@ -153,7 +154,8 @@ public sealed class ModWardrobeService
             var existingText = File.Exists(userIniPath)
                 ? D3dxIniParser.DecodeUtf8(File.ReadAllBytes(userIniPath))
                 : string.Empty;
-            var nextText = D3dxIniParser.UpsertUserIniVariables(existingText, mod.IncludePath, persistSync);
+            var userNamespace = D3dxIniParser.ResolveUserConfigNamespace(game, mod.IncludePath);
+            var nextText = D3dxIniParser.UpsertUserIniVariables(existingText, userNamespace, persistSync);
             AtomicWriteUtf8(userIniPath, nextText);
         }
 

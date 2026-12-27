@@ -278,7 +278,8 @@ public static class PortIniValidator
                     || rawCrossVar.Equals(Dx12ModService.SharedRfxCountVarName, StringComparison.OrdinalIgnoreCase)
                     || rawCrossVar.Equals(Dx12ModService.SharedRfxStartVarName, StringComparison.OrdinalIgnoreCase)
                     || rawCrossVar.Equals(Dx12ModService.SharedRfxBaseVarName, StringComparison.OrdinalIgnoreCase)
-                    || rawCrossVar.Equals(Dx12ModService.SharedRfxAutoVarName, StringComparison.OrdinalIgnoreCase))
+                    || rawCrossVar.Equals(Dx12ModService.SharedRfxAutoVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedSkipLightMapVarName, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }

@@ -53,6 +53,7 @@ public partial class ModDetailsDialog : FluentWindow
     private readonly IReadOnlyList<ModHotkeyInfo> _hotkeys;
     private readonly string? _gameDirectory;
     private readonly string? _characterCatalogPath;
+    private readonly string? _installedModsDirectory;
     private readonly Func<WorkerRequest, Task<ModOperationResult>>? _executeWorker;
     private readonly ObservableCollection<WardrobeRowVm> _wardrobeRows = [];
     private readonly ObservableCollection<ModWardrobePreset> _presets = [];
@@ -63,13 +64,15 @@ public partial class ModDetailsDialog : FluentWindow
         BitmapImage? currentPreview,
         string? gameDirectory = null,
         string? characterCatalogPath = null,
-        Func<WorkerRequest, Task<ModOperationResult>>? executeWorker = null)
+        Func<WorkerRequest, Task<ModOperationResult>>? executeWorker = null,
+        string? installedModsDirectory = null)
     {
         InitializeComponent();
         _mod = mod;
         _hotkeys = mod.Hotkeys ?? [];
         _gameDirectory = gameDirectory;
         _characterCatalogPath = characterCatalogPath;
+        _installedModsDirectory = installedModsDirectory;
         _executeWorker = executeWorker;
 
         Title = Loc.Pick($"Mod 详情与衣橱 · {mod.Name}", $"Mod Details & Wardrobe · {mod.Name}");
@@ -254,7 +257,9 @@ public partial class ModDetailsDialog : FluentWindow
 
         try
         {
-            var svc = new ModWardrobeService(new Dx12ModService(characterCatalogPath: _characterCatalogPath));
+            var svc = new ModWardrobeService(new Dx12ModService(
+                characterCatalogPath: _characterCatalogPath,
+                installedModsDirectory: _installedModsDirectory));
             var snap = svc.LoadWardrobe(_gameDirectory, _mod.Id);
 
             foreach (var v in snap.Variables.Where(x => !x.IsUiInternal))

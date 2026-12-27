@@ -107,7 +107,7 @@ public sealed class ModMixComposerService
                 throw new InvalidOperationException($"找不到来源 Mod：{srcModId}");
             }
 
-            var iniPath = Path.GetFullPath(Path.Combine(game, srcMod.IncludePath));
+            var iniPath = D3dxIniParser.ResolveIncludePath(game, srcMod.IncludePath);
             if (!File.Exists(iniPath))
             {
                 throw new InvalidOperationException($"来源 Mod「{srcMod.Name}」的入口配置不存在：{srcMod.IncludePath}");
@@ -133,7 +133,7 @@ public sealed class ModMixComposerService
             ? $"{profile.DisplayName} 混搭 ({skin.DisplayName})"
             : mixName.Trim();
         var slug = CharacterProfileService.NormalizeId($"mix-{profile.Id}-{skin.SkinId}-{Guid.NewGuid().ToString("N")[..6]}");
-        var storeMods = Path.Combine(game, Dx12ModService.StoreFolder, "mods");
+        var storeMods = _modService.GetModsRoot(game);
         Directory.CreateDirectory(storeMods);
         var stageDir = Path.Combine(storeMods, ".mix-stage-" + Guid.NewGuid().ToString("N"));
         var destDir = Path.Combine(storeMods, slug);

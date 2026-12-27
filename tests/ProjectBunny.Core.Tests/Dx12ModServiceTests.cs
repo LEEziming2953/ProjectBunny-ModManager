@@ -787,6 +787,164 @@ public sealed class Dx12ModServiceTests : IDisposable
         Assert.Contains("$pb_censor = 1", branchSlice, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void CustomInstalledModsDirectory_FullLifecycleUsesAbsoluteIncludeAndIsolatesFiles()
+    {
+        var customModsDir = Path.Combine(_tempRoot, "ExternalMods");
+        var svc = new Dx12ModService(
+            characterCatalogPath: Path.Combine(_tempRoot, "no-catalog.json"),
+            installedModsDirectory: customModsDir);
+
+        var zipA = CreateDx12Zip("ext-a.zip", "ext-ellen-a", "Ext Ellen A", "Ellen Joe", "aa112233");
+        var zipB = CreateDx12Zip("ext-b.zip", "ext-ellen-b", "Ext Ellen B", "Ellen Joe", "bb223344");
+
+        var resA = svc.InstallZip(_gameDir, zipA, enableAfterInstall: true);
+        Assert.True(resA.Success);
+        var expectedModDirA = Path.Combine(customModsDir, "ext-ellen-a");
+        Assert.True(Directory.Exists(expectedModDirA));
+        Assert.False(Directory.Exists(Path.Combine(_gameDir, "DX12ModManager", "mods", "ext-ellen-a")));
+
+        var expectedIniA = Path.Combine(expectedModDirA, "port_v2.ini");
+        var d3dxText = File.ReadAllText(Path.Combine(_gameDir, "d3dx.ini"));
+        Assert.Contains(expectedIniA, d3dxText, StringComparison.OrdinalIgnoreCase);
+
+        // Second mod for same character must detect conflict and auto-disable the first.
+        var resB = svc.InstallZip(_gameDir, zipB, enableAfterInstall: true);
+        Assert.True(resB.Success);
+        Assert.NotNull(resB.DisabledConflicts);
+        Assert.Single(resB.DisabledConflicts!);
+
+        var mods = svc.ListMods(_gameDir);
+        Assert.Equal(2, mods.Count);
+        Assert.False(mods.Single(m => m.Id == "ext-ellen-a").Enabled);
+        Assert.True(mods.Single(m => m.Id == "ext-ellen-b").Enabled);
+        Assert.Equal(expectedIniA, mods.Single(m => m.Id == "ext-ellen-a").IncludePath, ignoreCase: true);
+
+        // Capture mode suspend & restore works cleanly for external mods.
+        var capOn = svc.SetCaptureMode(_gameDir, enable: true);
+        Assert.True(capOn.Success);
+        Assert.False(svc.ListMods(_gameDir).Single(m => m.Id == "ext-ellen-b").Enabled);
+        var capOff = svc.SetCaptureMode(_gameDir, enable: false);
+        Assert.True(capOff.Success);
+        Assert.True(svc.ListMods(_gameDir).Single(m => m.Id == "ext-ellen-b").Enabled);
+
+        // Metadata update and uninstall work against custom mods root.
+        var upd = svc.UpdateModMetadata(_gameDir, "ext-ellen-a", name: "Ext Ellen Renamed");
+        Assert.True(upd.Success);
+        Assert.Equal("Ext Ellen Renamed", svc.ListMods(_gameDir).Single(m => m.Id == "ext-ellen-a").Name);
+
+        var unB = svc.UninstallMod(_gameDir, "ext-ellen-b");
+        Assert.True(unB.Success);
+        Assert.False(Directory.Exists(Path.Combine(customModsDir, "ext-ellen-b")));
+    }
+
+    [Fact]
+    public void MigrateInstalledMods_MovesModsUpdatesD3dxSuspendedAndUserIniAndRoundTrips()
+    {
+        var defaultModsDir = Dx12ModService.ResolveModsRoot(_gameDir);
+        var customModsDir = Path.Combine(_tempRoot, "MigratedMods");
+
+        var zipA = CreateDx12Zip("mig-a.zip", "mig-mod-a", "Migrate Mod A", "Ellen Joe", "1122aabb");
+        var zipB = CreateDx12Zip("mig-b.zip", "mig-mod-b", "Migrate Mod B", "Miyabi", "3344ccdd");
+
+        var offlineLauncher = new GameLauncherService(() => []);
+        var defaultSvc = new Dx12ModService(
+            launcher: offlineLauncher,
+            characterCatalogPath: Path.Combine(_tempRoot, "no-catalog.json"));
+
+        Assert.True(defaultSvc.InstallZip(_gameDir, zipA, enableAfterInstall: true).Success);
+        Assert.True(defaultSvc.InstallZip(_gameDir, zipB, enableAfterInstall: false).Success);
+
+        // Leave a non-mod helper folder in source to ensure migration leaves it untouched.
+        var nonModDir = Path.Combine(defaultModsDir, "KeepMeNotes");
+        Directory.CreateDirectory(nonModDir);
+        File.WriteAllText(Path.Combine(nonModDir, "readme.txt"), "keep");
+
+        // Seed d3dx_user.ini & capture-suspended-includes.json referencing mod A / mod B.
+        var oldIncA = @"DX12ModManager\mods\mig-mod-a\port_v2.ini";
+        var oldIncB = @"DX12ModManager\mods\mig-mod-b\port_v2.ini";
+        File.WriteAllText(Path.Combine(_gameDir, "d3dx_user.ini"), $"[Constants]\n$\\{oldIncA.ToLowerInvariant()}\\outfit = 2\n");
+        var suspendedFile = Path.Combine(_gameDir, Dx12ModService.StoreFolder, Dx12ModService.CaptureSuspendedFileName);
+        File.WriteAllText(suspendedFile, JsonSerializer.Serialize(new { Includes = new[] { oldIncB } }));
+
+        // Migrate default -> custom.
+        var migToCustom = defaultSvc.MigrateInstalledMods(_gameDir, defaultModsDir, customModsDir);
+        Assert.True(migToCustom.Success, migToCustom.Message);
+        Assert.Equal(2, migToCustom.MigratedCount);
+        Assert.Equal(0, migToCustom.SkippedCount);
+        Assert.Equal(1, migToCustom.UpdatedIncludeCount);
+
+        Assert.True(Directory.Exists(Path.Combine(customModsDir, "mig-mod-a")));
+        Assert.True(Directory.Exists(Path.Combine(customModsDir, "mig-mod-b")));
+        Assert.False(Directory.Exists(Path.Combine(defaultModsDir, "mig-mod-a")));
+        Assert.True(Directory.Exists(nonModDir));
+
+        var customSvc = new Dx12ModService(
+            launcher: offlineLauncher,
+            characterCatalogPath: Path.Combine(_tempRoot, "no-catalog.json"),
+            installedModsDirectory: customModsDir);
+        var modsInCustom = customSvc.ListMods(_gameDir);
+        Assert.Equal(2, modsInCustom.Count);
+        Assert.True(modsInCustom.Single(m => m.Id == "mig-mod-a").Enabled);
+        Assert.False(modsInCustom.Single(m => m.Id == "mig-mod-b").Enabled);
+
+        var expectedNewNsA = D3dxIniParser.ResolveUserConfigNamespace(_gameDir, Path.Combine(customModsDir, "mig-mod-a", "port_v2.ini"));
+        var userIniAfter = File.ReadAllText(Path.Combine(_gameDir, "d3dx_user.ini"));
+        Assert.Contains($@"$\\{expectedNewNsA.ToLowerInvariant()}\outfit = 2".Replace(@"\\", @"\"), userIniAfter, StringComparison.OrdinalIgnoreCase);
+
+        var suspendedAfter = File.ReadAllText(suspendedFile);
+        Assert.Contains(Path.Combine(customModsDir, "mig-mod-b", "port_v2.ini").Replace("\\", "\\\\"), suspendedAfter, StringComparison.OrdinalIgnoreCase);
+
+        // Migrate custom -> default (round-trip back to relative path).
+        var migBack = customSvc.MigrateInstalledMods(_gameDir, customModsDir, defaultModsDir);
+        Assert.True(migBack.Success);
+        Assert.Equal(2, migBack.MigratedCount);
+        Assert.Equal(1, migBack.UpdatedIncludeCount);
+        var d3dxAfterBack = File.ReadAllText(Path.Combine(_gameDir, "d3dx.ini"));
+        Assert.Contains(oldIncA, d3dxAfterBack, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(customModsDir, d3dxAfterBack, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void MigrateInstalledMods_RejectsNestedDirectoriesAndSkipsDuplicatesSafely()
+    {
+        var defaultModsDir = Dx12ModService.ResolveModsRoot(_gameDir);
+        var nestedDir = Path.Combine(defaultModsDir, "sub-target");
+        var targetModsDir = Path.Combine(_tempRoot, "DupTarget");
+
+        var offlineLauncher = new GameLauncherService(() => []);
+        var offlineSvc = new Dx12ModService(
+            launcher: offlineLauncher,
+            characterCatalogPath: Path.Combine(_tempRoot, "no-catalog.json"));
+
+        var zipA = CreateDx12Zip("dup-a.zip", "dup-mod-a", "Dup Mod A", "Ellen Joe", "55667788");
+        Assert.True(offlineSvc.InstallZip(_gameDir, zipA, enableAfterInstall: false).Success);
+
+        // Reject nested destination.
+        var nestedRes = offlineSvc.MigrateInstalledMods(_gameDir, defaultModsDir, nestedDir);
+        Assert.False(nestedRes.Success);
+        Assert.True(Directory.Exists(Path.Combine(defaultModsDir, "dup-mod-a")));
+
+        // Create conflicting folder in target -> should skip safely and keep source copy.
+        var existingDup = Path.Combine(targetModsDir, "dup-mod-a");
+        Directory.CreateDirectory(existingDup);
+        File.WriteAllText(Path.Combine(existingDup, "marker.txt"), "existing");
+
+        var dupRes = offlineSvc.MigrateInstalledMods(_gameDir, defaultModsDir, targetModsDir);
+        Assert.Equal(0, dupRes.MigratedCount);
+        Assert.Equal(1, dupRes.SkippedCount);
+        Assert.True(Directory.Exists(Path.Combine(defaultModsDir, "dup-mod-a")));
+        Assert.True(File.Exists(Path.Combine(existingDup, "marker.txt")));
+
+        // Reject migration while game is running.
+        var runningSvc = new Dx12ModService(
+            launcher: new GameLauncherService(() => [99999]),
+            characterCatalogPath: Path.Combine(_tempRoot, "no-catalog.json"));
+        var runningRes = runningSvc.MigrateInstalledMods(_gameDir, defaultModsDir, Path.Combine(_tempRoot, "OtherTarget"));
+        Assert.False(runningRes.Success);
+        Assert.True(Directory.Exists(Path.Combine(defaultModsDir, "dup-mod-a")));
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

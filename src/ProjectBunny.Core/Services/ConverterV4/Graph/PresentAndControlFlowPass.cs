@@ -1215,6 +1215,10 @@ internal static class PresentAndControlFlowPass
         var texCsNames = plan.Semantics.Frontend.TextureComputeShaders?.Keys
             .ToHashSet(StringComparer.OrdinalIgnoreCase)
             ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var morphSec in plan.Graph.EmittedStandaloneMorphShaderSections)
+        {
+            texCsNames.Add(morphSec.Name);
+        }
 
         var cmdLists = new List<IniSectionNode>();
         foreach (var doc in plan.Graph.Documents)

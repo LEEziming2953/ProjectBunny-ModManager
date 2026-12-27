@@ -16,6 +16,7 @@ namespace ProjectBunny.App.ViewModels;
 
 public sealed record LanguageOption(string Key, string Label);
 public sealed record ProxyModeOption(string Key, string Label);
+public sealed record DownloadThreadOption(int Threads, string Label);
 public sealed record ConverterEngineOption(string Key, string Label, string ShortLabel);
 
 public sealed record CrashReportHistoryItemViewModel(
@@ -33,6 +34,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 {
     private readonly AppState _state;
     private int _suppressAutoSaveDepth;
+    private bool _isMigratingMods;
 
     private bool IsSuppressingAutoSave => _suppressAutoSaveDepth > 0;
 
@@ -90,6 +92,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private LanguageOption? _selectedLanguageOption;
     [ObservableProperty] private IReadOnlyList<ProxyModeOption> _proxyModeOptions = [];
     [ObservableProperty] private ProxyModeOption? _selectedProxyModeOption;
+    [ObservableProperty] private IReadOnlyList<DownloadThreadOption> _downloadThreadOptions = [];
+    [ObservableProperty] private DownloadThreadOption? _selectedDownloadThreadOption;
     [ObservableProperty] private IReadOnlyList<ConverterEngineOption> _converterEngineOptions = [];
     [ObservableProperty] private ConverterEngineOption? _selectedConverterEngineOption;
     [ObservableProperty] private IReadOnlyList<GbSortOption> _sortOptions = GameBananaConstants.SortOptions;
@@ -111,7 +115,11 @@ public sealed partial class SettingsViewModel : ObservableObject
     ];
 
     [ObservableProperty] private string _gameDirectory = string.Empty;
+    [ObservableProperty] private string _installedModsDirectory = string.Empty;
     [ObservableProperty] private string _pendingModsDirectory = string.Empty;
+
+    public bool HasCustomInstalledModsDirectory => !string.IsNullOrWhiteSpace(InstalledModsDirectory);
+    partial void OnInstalledModsDirectoryChanged(string value) => OnPropertyChanged(nameof(HasCustomInstalledModsDirectory));
     [ObservableProperty] private string _gameLaunchArguments = string.Empty;
     [ObservableProperty] private bool _forceD3d12Launch = true;
     [ObservableProperty] private bool _launchGameAsAdmin;
@@ -281,6 +289,12 @@ public sealed partial class SettingsViewModel : ObservableObject
         PersistCurrentSettings();
     }
 
+    partial void OnSelectedDownloadThreadOptionChanged(DownloadThreadOption? value)
+    {
+        if (IsSuppressingAutoSave || value is null) return;
+        PersistCurrentSettings();
+    }
+
     partial void OnHttpProxyChanged(string value)
     {
         if (IsSuppressingAutoSave) return;
@@ -312,6 +326,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         var currentLangKey = SelectedLanguageOption?.Key ?? _state.Settings.Language;
         var currentSortKey = SelectedDefaultSort?.Key ?? _state.Settings.DefaultSort;
         var currentProxyModeKey = SelectedProxyModeOption?.Key ?? _state.Settings.ResolvedProxyMode;
+        var currentDownloadThreads = SelectedDownloadThreadOption?.Threads ?? _state.Settings.ResolvedDownloadThreadCount;
         var currentEngineModeKey = SelectedConverterEngineOption?.Key ?? _state.Settings.ResolvedConverterEngineMode;
 
         _suppressAutoSaveDepth++;
@@ -334,6 +349,20 @@ public sealed partial class SettingsViewModel : ObservableObject
             ];
             var normalizedProxyMode = NetworkProxyHelper.NormalizeProxyMode(currentProxyModeKey, _state.Settings.HttpProxy);
             SelectedProxyModeOption = ProxyModeOptions.FirstOrDefault(x => x.Key == normalizedProxyMode) ?? ProxyModeOptions[0];
+
+            DownloadThreadOptions =
+            [
+                new(1, Loc.Pick("1 线程（单连接）", "1 Thread (Single)")),
+                new(2, Loc.Pick("2 线程", "2 Threads")),
+                new(4, Loc.Pick("4 线程", "4 Threads")),
+                new(8, Loc.Pick("8 线程（默认推荐）", "8 Threads (Recommended)")),
+                new(12, Loc.Pick("12 线程", "12 Threads")),
+                new(16, Loc.Pick("16 线程（高速）", "16 Threads (Max)"))
+            ];
+            var normalizedThreads = ParallelHttpDownloader.NormalizeThreadCount(currentDownloadThreads);
+            SelectedDownloadThreadOption = DownloadThreadOptions.FirstOrDefault(x => x.Threads == normalizedThreads)
+                                           ?? DownloadThreadOptions.FirstOrDefault(x => x.Threads == ParallelHttpDownloader.DefaultThreadCount)
+                                           ?? DownloadThreadOptions[0];
 
             ConverterEngineOptions = BuildConverterEngineOptions();
             var normalizedEngineMode = AppSettings.NormalizeConverterEngineMode(currentEngineModeKey);
@@ -430,6 +459,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         try
         {
             GameDirectory = s.GameDirectory;
+            InstalledModsDirectory = s.InstalledModsDirectory ?? string.Empty;
             PendingModsDirectory = s.ResolvedPendingModsDirectory;
             GameLaunchArguments = s.GameLaunchArguments;
             ForceD3d12Launch = s.ForceD3d12Launch;
@@ -449,6 +479,10 @@ public sealed partial class SettingsViewModel : ObservableObject
             var resolvedMode = s.ResolvedProxyMode;
             SelectedProxyModeOption = ProxyModeOptions.FirstOrDefault(x => x.Key == resolvedMode) ?? ProxyModeOptions[0];
             IsCustomProxyEnabled = string.Equals(resolvedMode, NetworkProxyHelper.ModeCustom, StringComparison.OrdinalIgnoreCase);
+            var resolvedThreads = s.ResolvedDownloadThreadCount;
+            SelectedDownloadThreadOption = DownloadThreadOptions.FirstOrDefault(x => x.Threads == resolvedThreads)
+                                           ?? DownloadThreadOptions.FirstOrDefault(x => x.Threads == ParallelHttpDownloader.DefaultThreadCount)
+                                           ?? DownloadThreadOptions[0];
             RuntimeDownloadUrl = s.ResolvedRuntimeDownloadUrl;
             ProfileIndexUrl = s.ResolvedProfileIndexUrl;
         }
@@ -478,6 +512,211 @@ public sealed partial class SettingsViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private async Task BrowseInstalledModsDirAsync()
+    {
+        if (BlockIfGameRunningDuringModsDirChange())
+        {
+            return;
+        }
+
+        var currentResolved = Dx12ModService.ResolveModsRoot(GameDirectory, InstalledModsDirectory);
+        var dialog = new OpenFolderDialog
+        {
+            Title = Loc.Pick("选择已安装 Mod 的存储目录", "Select Installed Mods Storage Folder"),
+            InitialDirectory = !string.IsNullOrEmpty(currentResolved) && Directory.Exists(currentResolved)
+                ? currentResolved
+                : (Directory.Exists(GameDirectory) ? GameDirectory : string.Empty)
+        };
+        if (dialog.ShowDialog() == true)
+        {
+            InstalledModsDirectory = dialog.FolderName;
+            await CommitInstalledModsDirectoryAsync();
+        }
+    }
+
+    [RelayCommand]
+    private async Task ResetInstalledModsDirAsync()
+    {
+        if (string.IsNullOrWhiteSpace(InstalledModsDirectory))
+        {
+            return;
+        }
+
+        if (BlockIfGameRunningDuringModsDirChange())
+        {
+            return;
+        }
+
+        InstalledModsDirectory = string.Empty;
+        await CommitInstalledModsDirectoryAsync();
+    }
+
+    private bool BlockIfGameRunningDuringModsDirChange()
+    {
+        var gameDir = (GameDirectory ?? string.Empty).Trim();
+        var currentRaw = _state.Settings.InstalledModsDirectory ?? string.Empty;
+        var currentResolved = Dx12ModService.ResolveModsRoot(gameDir, currentRaw);
+        if (string.IsNullOrWhiteSpace(gameDir)
+            || !Directory.Exists(gameDir)
+            || Dx12ModService.CountManagedModsInDirectory(currentResolved) <= 0
+            || _state.Launcher.GetRunningGamePids().Count == 0)
+        {
+            return false;
+        }
+
+        var msg = Loc.Pick(
+            "检测到《绝区零》正在运行，暂不允许更改或迁移已安装的 Mod 目录。\n\n请先完全退出游戏后再重试。",
+            "Zenless Zone Zero is currently running. Changing or migrating the installed mods folder is disabled while the game is running.\n\nPlease close the game completely and try again.");
+        System.Windows.MessageBox.Show(
+            msg,
+            Loc.Pick("无法迁移 Mod 目录", "Cannot Migrate Mods Folder"),
+            System.Windows.MessageBoxButton.OK,
+            MessageBoxImage.Warning);
+        _state.Notify(
+            Loc.Pick("游戏运行中，无法迁移", "Game Running — Blocked"),
+            Loc.Pick("请先完全退出《绝区零》，再更改或迁移 Mod 存储目录。", "Close Zenless Zone Zero completely before changing or migrating the mods folder."),
+            isError: true);
+        return true;
+    }
+
+    public async Task CommitInstalledModsDirectoryAsync()
+    {
+        if (IsSuppressingAutoSave || _isMigratingMods)
+        {
+            return;
+        }
+
+        var previousRaw = _state.Settings.InstalledModsDirectory ?? string.Empty;
+        var nextRaw = (InstalledModsDirectory ?? string.Empty).Trim();
+        if (string.Equals(previousRaw.Trim(), nextRaw, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(nextRaw))
+        {
+            try
+            {
+                nextRaw = Path.GetFullPath(nextRaw);
+                if (!string.Equals(InstalledModsDirectory, nextRaw, StringComparison.Ordinal))
+                {
+                    _suppressAutoSaveDepth++;
+                    try { InstalledModsDirectory = nextRaw; }
+                    finally { _suppressAutoSaveDepth--; }
+                }
+            }
+            catch (Exception ex)
+            {
+                _state.Notify(
+                    Loc.Pick("Mod 目录路径无效", "Invalid Mods Folder Path"),
+                    ex.Message,
+                    isError: true);
+                _suppressAutoSaveDepth++;
+                try { InstalledModsDirectory = previousRaw; }
+                finally { _suppressAutoSaveDepth--; }
+                return;
+            }
+        }
+
+        var gameDir = (GameDirectory ?? string.Empty).Trim();
+        var oldResolved = Dx12ModService.ResolveModsRoot(gameDir, previousRaw);
+        var newResolved = Dx12ModService.ResolveModsRoot(gameDir, nextRaw);
+
+        var isDistinctValidDir = !string.IsNullOrWhiteSpace(gameDir)
+            && Directory.Exists(gameDir)
+            && !string.IsNullOrWhiteSpace(oldResolved)
+            && !string.IsNullOrWhiteSpace(newResolved)
+            && !Dx12ModService.AreSameDirectory(oldResolved, newResolved);
+
+        var existingCount = isDistinctValidDir
+            ? await Task.Run(() => Dx12ModService.CountManagedModsInDirectory(oldResolved))
+            : 0;
+
+        if (existingCount > 0 && _state.Launcher.GetRunningGamePids().Count > 0)
+        {
+            _suppressAutoSaveDepth++;
+            try { InstalledModsDirectory = previousRaw; }
+            finally { _suppressAutoSaveDepth--; }
+            BlockIfGameRunningDuringModsDirChange();
+            return;
+        }
+
+        // Save new directory first so subsequent refreshes reflect the chosen location.
+        PersistCurrentSettings();
+
+        if (!isDistinctValidDir)
+        {
+            _state.RaiseInstalledModsChanged();
+            return;
+        }
+
+        if (existingCount <= 0)
+        {
+            _state.RaiseInstalledModsChanged();
+            _state.Notify(
+                Loc.Pick("已更新 Mod 存储目录", "Mods Folder Updated"),
+                Loc.Pick($"新安装的 Mod 将保存到：{newResolved}", $"Newly installed mods will be saved to: {newResolved}"));
+            return;
+        }
+
+        var confirm = System.Windows.MessageBox.Show(
+            Loc.Pick(
+                $"检测到原目录中已有 {existingCount} 个已安装的 Mod：\n\n原目录：{oldResolved}\n新目录：{newResolved}\n\n是否立即自动迁移到新目录，并同步更新 d3dx.ini 中的引用路径？\n（选择「否」仅切换目录，原目录文件保留不动。）",
+                $"Found {existingCount} installed mod(s) in the previous folder:\n\nFrom: {oldResolved}\nTo: {newResolved}\n\nAutomatically migrate them to the new folder and update d3dx.ini references now?\n(Choosing No switches the folder only and keeps existing files untouched.)"),
+            Loc.Pick("迁移已安装的 Mod", "Migrate Installed Mods"),
+            System.Windows.MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+
+        if (confirm != System.Windows.MessageBoxResult.Yes)
+        {
+            _state.RaiseInstalledModsChanged();
+            _state.Notify(
+                Loc.Pick("已切换 Mod 存储目录", "Mods Folder Changed"),
+                Loc.Pick(
+                    $"已切换到 {newResolved}；原目录中的 {existingCount} 个 Mod 已保留在原处。",
+                    $"Switched to {newResolved}; {existingCount} existing mod(s) kept in the previous folder."));
+            return;
+        }
+
+        _isMigratingMods = true;
+        try
+        {
+            var res = await _state.Elevation.ExecuteAsync(new WorkerRequest
+            {
+                Action = "migrate-mods",
+                GameDirectory = gameDir,
+                SourceModsDirectory = oldResolved,
+                InstalledModsDirectory = newResolved,
+                CharacterCatalogPath = _state.Settings.CharacterCatalogPath
+            });
+
+            if (!res.Success)
+            {
+                // Roll back setting so existing mods remain active and visible.
+                _suppressAutoSaveDepth++;
+                try { InstalledModsDirectory = previousRaw; }
+                finally { _suppressAutoSaveDepth--; }
+                PersistCurrentSettings();
+                _state.RaiseInstalledModsChanged();
+                _state.Notify(
+                    Loc.Pick("迁移失败，已保留原目录", "Migration Failed — Reverted"),
+                    res.Message,
+                    isError: true);
+                return;
+            }
+
+            _state.RaiseInstalledModsChanged();
+            _state.Notify(
+                Loc.Pick("Mod 迁移完成", "Mods Migrated"),
+                res.Message);
+        }
+        finally
+        {
+            _isMigratingMods = false;
+        }
+    }
+
+    [RelayCommand]
     private void BrowsePendingDir()
     {
         var dialog = new OpenFolderDialog
@@ -501,6 +740,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         var updated = new AppSettings
         {
             GameDirectory = (GameDirectory ?? string.Empty).Trim(),
+            InstalledModsDirectory = (InstalledModsDirectory ?? string.Empty).Trim(),
             PendingModsDirectory = string.IsNullOrWhiteSpace(PendingModsDirectory)
                 ? _state.SettingsService.Profile.DefaultPendingModsDirectory
                 : PendingModsDirectory.Trim(),
@@ -518,6 +758,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             DefaultSort = SelectedDefaultSort?.Key ?? _state.Settings.DefaultSort,
             ProxyMode = selectedProxyMode,
             HttpProxy = (HttpProxy ?? string.Empty).Trim(),
+            DownloadThreadCount = ParallelHttpDownloader.NormalizeThreadCount(SelectedDownloadThreadOption?.Threads ?? _state.Settings.ResolvedDownloadThreadCount),
             RuntimeDownloadUrl = string.IsNullOrWhiteSpace(RuntimeDownloadUrl)
                 ? AppSettings.DefaultRuntimeDownloadUrl
                 : RuntimeDownloadUrl.Trim(),
@@ -662,7 +903,8 @@ public sealed partial class SettingsViewModel : ObservableObject
                 Loc.Pick("正在下载运行时", "Downloading Runtime"),
                 Loc.Pick($"正在从 {url} 拉取 Project Bunny d3d12.dll…", $"Fetching Project Bunny d3d12.dll from {url}…"));
             var activeProxyMode = NetworkProxyHelper.NormalizeProxyMode(SelectedProxyModeOption?.Key, HttpProxy);
-            var (downloaded, label) = await _state.Runtime.DownloadRuntimeToTempAsync(url, HttpProxy, proxyMode: activeProxyMode);
+            var activeThreads = ParallelHttpDownloader.NormalizeThreadCount(SelectedDownloadThreadOption?.Threads ?? _state.Settings.ResolvedDownloadThreadCount);
+            var (downloaded, label) = await _state.Runtime.DownloadRuntimeToTempAsync(url, HttpProxy, proxyMode: activeProxyMode, downloadThreadCount: activeThreads);
             tempFile = downloaded;
 
             var res = await _state.Elevation.ExecuteAsync(new WorkerRequest
@@ -1246,11 +1488,13 @@ public sealed partial class SettingsViewModel : ObservableObject
                     $"Updating to v{_latestAppUpdateResult.LatestVersion}: {p.Status}");
             });
 
+            var activeThreads = ParallelHttpDownloader.NormalizeThreadCount(SelectedDownloadThreadOption?.Threads ?? _state.Settings.ResolvedDownloadThreadCount);
             var staged = await _state.AppUpdate.DownloadAndStageUpdateAsync(
                 _latestAppUpdateResult,
                 mode,
                 HttpProxy,
-                progress);
+                progress,
+                downloadThreadCount: activeThreads);
 
             AppUpdateService.LaunchExternalUpdater(
                 sourcePayloadDir: staged.PayloadDirectory,
