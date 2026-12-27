@@ -59,6 +59,18 @@
 - [DX12-占卜屋CPU单线程瓶颈根因与优化方案-20261219.md](performance/DX12-占卜屋CPU单线程瓶颈根因与优化方案-20261219.md)
 - [交接报告-DX12占卜屋性能优化复盘与下一阶段架构方案-20261219.md](performance/交接报告-DX12占卜屋性能优化复盘与下一阶段架构方案-20261219.md)
 - [交接报告-ProjectBunny-DX12性能排查.md](performance/交接报告-ProjectBunny-DX12性能排查.md)
+- **DX12 性能优化知识库（`performance/DX12-Perf-KB/`，含 ETW / 管道诊断源码脚本）**：
+  - [DX12-Perf-KB/README.md](performance/DX12-Perf-KB/README.md) — 总索引与诊断工具说明
+  - [01-百万槽位堆与descriptor_mirror根因复盘.md](performance/DX12-Perf-KB/01-百万槽位堆与descriptor_mirror根因复盘.md)
+  - [02-Wave5-四大热点深度调研与改动清单-20261219.md](performance/DX12-Perf-KB/02-Wave5-四大热点深度调研与改动清单-20261219.md)
+  - [03-后续优化候选与防踩坑清单.md](performance/DX12-Perf-KB/03-后续优化候选与防踩坑清单.md)
+  - [04-Wave6-Wave8-ETW驱动性能优化全景复盘-20261219.md](performance/DX12-Perf-KB/04-Wave6-Wave8-ETW驱动性能优化全景复盘-20261219.md)
+  - [05-Wave9-ETW深度复盘与Wave10底座攻坚方案-20261219.md](performance/DX12-Perf-KB/05-Wave9-ETW深度复盘与Wave10底座攻坚方案-20261219.md)
+  - [06-Wave10-ETW复盘与Wave11-Lock消融方案-20261220.md](performance/DX12-Perf-KB/06-Wave10-ETW复盘与Wave11-Lock消融方案-20261220.md)
+  - [07-Wave11-Lock消融与显存自动回收复盘-20261220.md](performance/DX12-Perf-KB/07-Wave11-Lock消融与显存自动回收复盘-20261220.md)
+  - [08-Wave12热路径与PreSkin-VB0防串模复盘-20261220.md](performance/DX12-Perf-KB/08-Wave12热路径与PreSkin-VB0防串模复盘-20261220.md)
+  - [09-战斗切人卡顿与V4重型Mod独立缓存攻坚复盘-20261227.md](performance/DX12-Perf-KB/09-战斗切人卡顿与V4重型Mod独立缓存攻坚复盘-20261227.md)
+  - `scripts/` — `audit_active_mods.py`、`build_audit_deploy.ps1`、`capture_etw.ps1`、`pb_pipe_diag.py` 与 `scripts/etw/*.cpp`（不含本地编译产物 `etl_prof.exe` 与 `__pycache__`）
 
 ---
 
