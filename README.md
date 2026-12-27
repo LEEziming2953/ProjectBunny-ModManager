@@ -6,7 +6,7 @@
 
 > 底层 DX12 注入加载器基于 [StarBobis/ProjectBunny](https://github.com/StarBobis/ProjectBunny) 及原生 2.0 / PreSkin 分支（[lsCoding666/ProjectBunny](https://github.com/lsCoding666/ProjectBunny)）。
 >
-> 🚀 **核心亮点：内置全新 Converter V4 图编译器（默认启用）+ 68 角色 / 100 套官方皮肤指纹库**，绝大部分 DX11 角色 Mod（含多变体合集、形态键变形、双通道薄纱镂空、4K 离屏 PBR 烘焙与 2D 交互菜单）均可**免抓帧、免 AI 一键自动转换并实时热重载生效**！
+> 🚀 **核心亮点：内置全新 Converter V4 图编译器（默认启用）+ 68 角色 / 103 套官方皮肤指纹库**，绝大部分 DX11 角色 Mod（含多变体合集、形态键变形、双通道薄纱镂空、4K 离屏 PBR 烘焙与 2D 交互菜单）均可**免抓帧、免 AI 一键自动转换并实时热重载生效**！
 >
 > 📖 **完整上手教程与常见问题请阅读：[使用说明文档（docs/USER_GUIDE.md）](docs/USER_GUIDE.md)** · **了解技术演进：[V3 vs V4 技术路线对比（docs/CONVERTER_V3_VS_V4.md）](docs/CONVERTER_V3_VS_V4.md)**
 
@@ -26,7 +26,7 @@
 ### 3. 已安装 DX12 Mod（按角色分组、混搭部件、原版启动与 F10 热重载）
 ![已安装 DX12 Mod](docs/screenshots/01-installed-mods.jpg)
 
-### 4. 角色皮肤指纹库 & 免重启极速探测建档（68 角色 · 100 官方皮肤）
+### 4. 角色皮肤指纹库 & 免重启极速探测建档（68 角色 · 103 官方皮肤）
 | 内置全量角色指纹库 & 在线更新 | 免重启极速探测建档（`Ctrl+Alt+F9`） |
 | --- | --- |
 | ![角色皮肤指纹库](docs/screenshots/15-character-profiles.jpg) | ![免重启极速探测建档](docs/screenshots/18-live-skin-probe.jpg) |
@@ -52,7 +52,7 @@
   - **`ShaderRegex` 意图降维 & 材质防错配**：自动将双通道硬镂空 + 半透明薄纱降维至零 DLSS 残影延迟管线，原生支持 ZZZ 3.4+ `ps-t7` 14 层丝袜 `Texture2DArray` 替换并自动保护原生丝袜 LUT 不被 2D `EmptyGlowMap` 覆盖，自动重定位跨部位 `vs-cb1` 光腿子绘制与钳制单骨刚体越界权重；
   - **三档引擎切换 + 严格离线门禁**：支持 **V4 图编译（默认） / Auto 智能升级 / V3 经典** 实时切换，V4 产物自动带 `-v4` / `(DX12 v4)` 标识（覆盖安装自动平滑升级旧 `-v3` 目录并继承衣橱预设），每次转换输出 `.conversion-report.json` 并强制通过变量与替换 IB 完整性自检（`v3-missing-replacement-ib`），阻断坏包进游戏；
   - **配套 `d3d12.dll` 五大零热路径劣化原语（P1–P5）**：保持 `descriptor_native_palette_views = 1` 满血帧率的同时，原生支持图形管线 `Buffer<T>` SRV、`[Present]` 多渲染目标离屏烘焙、`Texture2DArray` 直驱替换、Compute 脏缓存与 Windows 11 SwapChain 生命周期保护。
-- **内置 68 角色 / 100 官方皮肤指纹库 & 免重启实时建档**
+- **内置 68 角色 / 103 官方皮肤指纹库 & 免重启实时建档**
   - 内置全量角色皮肤指纹库与原生 `DX12 ↔ DX11` 哈希桥接，支持随时点击 **「在线更新指纹库」**；
   - 遇到新角色或新官方皮肤时，无需重启游戏关闭门控；在游戏内切出角色后按 **`Ctrl+Alt+F9`**（或点「免重启极速探测建档」）即可秒级提取纯净角色部件与 DX11 桥接哈希并覆盖入库；
   - 仅极少数无法自动处理的复杂包（如纯 DX11 外部特效或特殊物理脚本）才会标记为 **「需 AI 移植」** 并提供一键复制指令，无缝衔接内置 `port-dx12-mods` AI Skill。

@@ -21,24 +21,34 @@ main:
             rm -rf "${WORKDIR}"
             mkdir -p "${ASSET_DIR}"
 
-            echo "Fetching latest release metadata from GitHub (${GH_REPO})..."
-            curl -fsSL \
+            echo "Fetching release metadata from GitHub (${GH_REPO}, TARGET_TAG=${TARGET_TAG:-latest})..."
+            if [ -n "${TARGET_TAG:-}" ] && [ "${TARGET_TAG}" != "latest" ]; then
+              GH_API_URL="https://api.github.com/repos/${GH_REPO}/releases/tags/${TARGET_TAG}"
+            else
+              GH_API_URL="https://api.github.com/repos/${GH_REPO}/releases/latest"
+            fi
+
+            curl -fsSL --retry 4 --retry-delay 5 --retry-all-errors --connect-timeout 15 --max-time 60 \
               -H "Accept: application/vnd.github+json" \
               -H "User-Agent: cnb-release-sync" \
-              "https://api.github.com/repos/${GH_REPO}/releases/latest" \
+              "${GH_API_URL}" \
               -o "${WORKDIR}/gh-release.json"
 
             RELEASE_TAG="$(jq -r '.tag_name // empty' "${WORKDIR}/gh-release.json")"
             RELEASE_NAME="$(jq -r '.name // .tag_name // empty' "${WORKDIR}/gh-release.json")"
             if [ -z "${RELEASE_TAG}" ]; then
-              echo "ERROR: GitHub latest release missing tag_name" >&2
+              echo "ERROR: GitHub release metadata missing tag_name (${GH_API_URL})" >&2
+              exit 1
+            fi
+            if [ -n "${TARGET_TAG:-}" ] && [ "${TARGET_TAG}" != "latest" ] && [ "${RELEASE_TAG}" != "${TARGET_TAG}" ]; then
+              echo "ERROR: Expected GitHub release tag ${TARGET_TAG}, got ${RELEASE_TAG}" >&2
               exit 1
             fi
 
             # Skip re-uploading when CNB already serves the exact same tag (unless FORCE_SYNC=true)
             CNB_TAG=""
             if [ "${FORCE_SYNC:-false}" != "true" ]; then
-              CNB_LATEST_JSON="$(curl -fsSL "https://${CNB_HOST}/${CNB_SLUG}/-/releases/latest/download/latest.json" 2>/dev/null || true)"
+              CNB_LATEST_JSON="$(curl -fsSL --retry 2 --retry-delay 3 --connect-timeout 10 --max-time 30 "https://${CNB_HOST}/${CNB_SLUG}/-/releases/latest/download/latest.json" 2>/dev/null || true)"
               if [ -n "${CNB_LATEST_JSON}" ]; then
                 CNB_TAG="$(printf '%s' "${CNB_LATEST_JSON}" | jq -r '.tag_name // empty' 2>/dev/null || true)"
               fi
@@ -60,7 +70,7 @@ main:
             while IFS="$(printf '\t')" read -r NAME URL; do
               if [ -n "${NAME}" ] && [ -n "${URL}" ]; then
                 echo "Downloading ${NAME}..."
-                curl -fsSL -L "${URL}" -o "${ASSET_DIR}/${NAME}"
+                curl -fsSL -L --retry 4 --retry-delay 5 --retry-all-errors --connect-timeout 15 --max-time 300 "${URL}" -o "${ASSET_DIR}/${NAME}"
               fi
             done < "${WORKDIR}/assets.tsv"
 
@@ -104,7 +114,7 @@ main:
             tag: ${RELEASE_TAG}
             title: ${RELEASE_NAME}
             descriptionFromFile: _cnb_release_sync/release-notes.md
-            overlying: false
+            overlying: true
             latest: true
 
         - name: upload release attachments

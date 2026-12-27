@@ -6,7 +6,7 @@ Desktop Mod Manager, **Converter V4 Graph Compiler**, CLI tool (`pbmm.exe`), and
 
 > The underlying DX12 loader is based on [StarBobis/ProjectBunny](https://github.com/StarBobis/ProjectBunny) and the Native 2.0 / PreSkin fork ([lsCoding666/ProjectBunny](https://github.com/lsCoding666/ProjectBunny)).
 >
-> 🚀 **Headline Feature: Built-in Converter V4 Graph Compiler (Default) + 68 Characters / 100 Official Skin Profiles** — convert most DX11 character mods (including multi-variant `merged.ini` packs, morph/shapekey compute shaders, dual-channel sheer lace cutout, 4K offscreen PBR bakes, and 2D UI menus) to native DX12 in **one click with zero manual capture and zero AI**!
+> 🚀 **Headline Feature: Built-in Converter V4 Graph Compiler (Default) + 68 Characters / 103 Official Skin Profiles** — convert most DX11 character mods (including multi-variant `merged.ini` packs, morph/shapekey compute shaders, dual-channel sheer lace cutout, 4K offscreen PBR bakes, and 2D UI menus) to native DX12 in **one click with zero manual capture and zero AI**!
 >
 > 📖 **Full step-by-step walkthrough & FAQ: [User Guide (docs/USER_GUIDE.en.md)](docs/USER_GUIDE.en.md)**
 
@@ -26,7 +26,7 @@ Desktop Mod Manager, **Converter V4 Graph Compiler**, CLI tool (`pbmm.exe`), and
 ### 3. Installed DX12 Mods (Character Grouping, Mix-and-Match, Launch Vanilla & F10 Hot Reload)
 ![Installed DX12 Mods](docs/screenshots/01-installed-mods.jpg)
 
-### 4. Character Profiles & Restart-Free Live Skin Probe (68 Characters · 100 Official Skins)
+### 4. Character Profiles & Restart-Free Live Skin Probe (68 Characters · 103 Official Skins)
 | Built-in Character Profiles & Online Sync | Restart-Free Live Skin Probe (`Ctrl+Alt+F9`) |
 | --- | --- |
 | ![Character Profiles](docs/screenshots/15-character-profiles.jpg) | ![Live Skin Probe](docs/screenshots/18-live-skin-probe.jpg) |
@@ -52,7 +52,7 @@ Desktop Mod Manager, **Converter V4 Graph Compiler**, CLI tool (`pbmm.exe`), and
   - **`ShaderRegex` Intent Lowering & Material Safety**: Lowers dual-channel hard cutout + sheer fabric to a zero-DLSS-ghosting deferred pass, natively supports ZZZ 3.4+ `ps-t7` 14-layer stocking `Texture2DArray` overrides while protecting native stocking LUTs from 2D `EmptyGlowMap` overwrites, relocates cross-part `vs-cb1` bare-leg sub-draws to their native root matrix, and clamps 1-bone rigid-body indices;
   - **3-Mode Engine Selector & Strict Offline Validation**: Switch between **V4 Graph (Default) / Auto / V3 Classic** anytime; V4 packages carry `-v4` / `(DX12 v4)` identity (seamlessly upgrading legacy `-v3` installs while preserving `.wardrobe.json` presets) and must pass `.conversion-report.json` + `PortIniValidator` checks (including missing replacement IB guard `v3-missing-replacement-ib`);
   - **5 Zero-Hot-Path-Overhead Runtime Primitives (`d3d12.dll` P1–P5)**: Preserves full `descriptor_native_palette_views = 1` performance while adding graphics-stage `Buffer<T>` SRVs, `[Present]` MRT offscreen rendering, `Texture2DArray` direct-draw replacement, dirty compute caching, and Win11 SwapChain lifetime protection.
-- **68 Characters / 100 Official Skin Profiles & Restart-Free Live Skin Probe (`Ctrl+Alt+F9`)**
+- **68 Characters / 103 Official Skin Profiles & Restart-Free Live Skin Probe (`Ctrl+Alt+F9`)**
   - Ships with built-in character skin fingerprints and native `DX12 ↔ DX11` CRC32 hash bridging, with one-click **Online Profile Update**;
   - Profile new characters or official skins live in-game without restarting or disabling v3 gates — extracts clean character parts and DX11 bridge hashes in seconds;
   - Only rare non-standard packs (e.g. pure DX11 shader-injection FX or custom physics scripts) are triaged as **AI Port Needed** with a one-click prompt copy for the bundled `port-dx12-mods` skill.

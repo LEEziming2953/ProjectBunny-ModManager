@@ -16,6 +16,20 @@ on:
         type: boolean
         required: false
         default: true
+      target_tag:
+        description: "Optional GitHub release tag to sync (empty = latest)"
+        type: string
+        required: false
+        default: ""
+      force_sync:
+        description: "Force re-sync even if CNB already has the same tag"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: sync-cnb
+  cancel-in-progress: false
 
 jobs:
   sync:
@@ -49,23 +63,35 @@ jobs:
           PLUGIN_PASSWORD: ${{ secrets.CNB_TOKEN }}
           PLUGIN_FORCE: "true"
 
-      - name: Trigger CNB release sync immediately
+      - name: Trigger CNB release sync and verify
         if: >-
           steps.check.outputs.enabled == 'true' &&
           (github.event_name == 'release' ||
            (github.event_name == 'workflow_dispatch' && inputs.trigger_release_sync == true))
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name || 'latest' }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_TAG: ${{ github.event.release.tag_name || inputs.target_tag || '' }}
+          FORCE_SYNC: ${{ inputs.force_sync == true && 'true' || 'false' }}
         run: |
           set -euo pipefail
+
+          # Give GitHub release API and asset CDN a brief moment to settle right after publishing.
+          if [ "${EVENT_NAME}" = "release" ]; then
+            echo "Waiting 5s for GitHub release API propagation (${TARGET_TAG})..."
+            sleep 5
+          fi
+
+          LABEL="${TARGET_TAG:-latest}"
           PAYLOAD="$(jq -n \
             --arg branch "main" \
             --arg event "api_trigger_sync_github_release" \
-            --arg title "Sync GitHub Release ${RELEASE_TAG}" \
-            '{branch: $branch, event: $event, title: $title, sync: "false", env: {FORCE_SYNC: "false"}}')"
+            --arg title "Sync GitHub Release ${LABEL}" \
+            --arg force_sync "${FORCE_SYNC}" \
+            --arg target_tag "${TARGET_TAG}" \
+            '{branch: $branch, event: $event, title: $title, sync: "false", env: {FORCE_SYNC: $force_sync, TARGET_TAG: $target_tag}}')"
 
-          echo "Triggering CNB api_trigger_sync_github_release for ${RELEASE_TAG}..."
-          RESP="$(curl -sS -w "\n%{http_code}" -X POST \
+          echo "Triggering CNB api_trigger_sync_github_release for ${LABEL} (FORCE_SYNC=${FORCE_SYNC})..."
+          RESP="$(curl -sS --retry 3 --retry-delay 3 -w "\n%{http_code}" -X POST \
             -H "Authorization: Bearer ${CNB_TOKEN}" \
             -H "Accept: application/vnd.cnb.api+json" \
             -H "Content-Type: application/json" \
@@ -78,4 +104,89 @@ jobs:
           if [ "${CODE}" -lt 200 ] || [ "${CODE}" -ge 300 ]; then
             echo "ERROR: Failed to trigger CNB release sync (HTTP ${CODE})" >&2
             exit 1
+          fi
+
+          SN="$(printf '%s' "${BODY}" | jq -r '.sn // empty')"
+          LOG_URL="$(printf '%s' "${BODY}" | jq -r '.buildLogUrl // empty')"
+          if [ -z "${SN}" ]; then
+            echo "WARNING: CNB response did not include build sn; skipping build status polling."
+            exit 0
+          fi
+
+          echo "Polling CNB build ${SN} (${LOG_URL})..."
+          STATUS_API_AVAILABLE="true"
+          BUILD_DONE="false"
+          for i in $(seq 1 60); do
+            sleep 5
+            if [ "${STATUS_API_AVAILABLE}" = "true" ]; then
+              ST_RESP="$(curl -sS -w "\n%{http_code}" \
+                -H "Authorization: Bearer ${CNB_TOKEN}" \
+                -H "Accept: application/vnd.cnb.api+json" \
+                "https://api.cnb.cool/lsCoding666/ProjectBunny-ModManager/-/build/status/${SN}" || true)"
+              ST_BODY="$(printf '%s' "${ST_RESP}" | sed '$d')"
+              ST_CODE="$(printf '%s' "${ST_RESP}" | tail -n1)"
+              if [ "${ST_CODE}" = "200" ]; then
+                ST_VAL="$(printf '%s' "${ST_BODY}" | jq -r '.status // empty' | tr '[:upper:]' '[:lower:]')"
+                echo "[poll ${i}/60] CNB build ${SN} status: ${ST_VAL:-unknown}"
+                case "${ST_VAL}" in
+                  success)
+                    BUILD_DONE="true"
+                    break
+                    ;;
+                  error|failed|fail|cancel|canceled|cancelled)
+                    echo "ERROR: CNB release sync build ${SN} ended with status '${ST_VAL}'. Logs: ${LOG_URL}" >&2
+                    exit 1
+                    ;;
+                esac
+                continue
+              elif [ "${ST_CODE}" = "401" ] || [ "${ST_CODE}" = "403" ] || [ "${ST_CODE}" = "404" ]; then
+                echo "CNB build status endpoint returned HTTP ${ST_CODE}; falling back to public manifest check."
+                STATUS_API_AVAILABLE="false"
+              else
+                echo "[poll ${i}/60] Transient status HTTP ${ST_CODE}; retrying..."
+                continue
+              fi
+            fi
+
+            # Fallback when build status endpoint is unavailable: verify public latest.json directly.
+            if [ -n "${TARGET_TAG}" ]; then
+              CNB_TAG="$(curl -fsSL "https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/releases/download/${TARGET_TAG}/latest.json" 2>/dev/null | jq -r '.tag_name // empty' 2>/dev/null || true)"
+              if [ "${CNB_TAG}" = "${TARGET_TAG}" ]; then
+                echo "Verified CNB manifest for ${TARGET_TAG}."
+                BUILD_DONE="true"
+                break
+              fi
+            else
+              echo "No TARGET_TAG set and build status API unavailable; stop polling."
+              BUILD_DONE="true"
+              break
+            fi
+          done
+
+          if [ "${BUILD_DONE}" != "true" ]; then
+            echo "ERROR: Timed out waiting for CNB release sync ${SN}. Logs: ${LOG_URL}" >&2
+            exit 1
+          fi
+
+          # Final end-to-end check on the public CNB manifest when a target tag is known.
+          if [ -n "${TARGET_TAG}" ]; then
+            VERIFIED="false"
+            CHECK_URL="https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/releases/download/${TARGET_TAG}/latest.json"
+            if [ "${EVENT_NAME}" = "release" ]; then
+              CHECK_URL="https://cnb.cool/lsCoding666/ProjectBunny-ModManager/-/releases/latest/download/latest.json"
+            fi
+            for j in 1 2 3 4; do
+              LIVE_TAG="$(curl -fsSL -H "Cache-Control: no-cache" "${CHECK_URL}" 2>/dev/null | jq -r '.tag_name // empty' 2>/dev/null || true)"
+              if [ "${LIVE_TAG}" = "${TARGET_TAG}" ]; then
+                echo "Verified CNB live manifest (${CHECK_URL}) serves ${LIVE_TAG}."
+                VERIFIED="true"
+                break
+              fi
+              echo "[verify ${j}/4] Expected ${TARGET_TAG} at ${CHECK_URL}, got '${LIVE_TAG:-<empty>}'; retrying in 5s..."
+              sleep 5
+            done
+            if [ "${VERIFIED}" != "true" ]; then
+              echo "ERROR: CNB build ${SN} finished, but ${CHECK_URL} still does not serve ${TARGET_TAG}. Logs: ${LOG_URL}" >&2
+              exit 1
+            fi
           fi
