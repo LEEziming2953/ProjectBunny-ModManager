@@ -575,6 +575,66 @@ public sealed class CharacterProfileService
             return null;
         }
 
+        return MatchTargets(targetHashes, allProfiles);
+    }
+
+    // One matcher per ListMods call. Profiles can change between scans.
+    internal sealed class ScanMatcher(IReadOnlyList<CharacterProfile> profiles)
+    {
+        private Dictionary<string, List<int>>? _owners;
+
+        public SkinMatchResult? Identify(string iniText)
+        {
+            if (profiles.Count == 0 || string.IsNullOrWhiteSpace(iniText))
+                return null;
+
+            var targets = D3dxIniParser.ExtractOverrideTargets(iniText);
+            if (targets.Count == 0)
+                return null;
+
+            _owners ??= BuildIndex();
+            var candidates = new SortedSet<int>();
+            foreach (var hash in targets)
+            {
+                if (_owners.TryGetValue(hash, out var owners))
+                    candidates.UnionWith(owners);
+            }
+
+            // Preserve declaration order for ties. Score each profile once,
+            // even when a single part matches both IB and VB1.
+            return MatchTargets(targets, candidates.Select(index => profiles[index]));
+        }
+
+        private Dictionary<string, List<int>> BuildIndex()
+        {
+            var index = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+            for (var i = 0; i < profiles.Count; i++)
+            {
+                foreach (var skin in profiles[i].Skins)
+                foreach (var part in skin.Parts)
+                {
+                    Add(part.Dx12IbHash, i);
+                    Add(part.Dx12Vb1Hash, i);
+                    Add(part.PreSkin?.T0PositionHash, i);
+                }
+            }
+            return index;
+
+            void Add(string? hash, int owner)
+            {
+                if (string.IsNullOrWhiteSpace(hash))
+                    return;
+                var key = hash.ToLowerInvariant();
+                if (!index.TryGetValue(key, out var owners))
+                    index[key] = owners = [];
+                if (owners.Count == 0 || owners[^1] != owner)
+                    owners.Add(owner);
+            }
+        }
+    }
+
+    private static SkinMatchResult? MatchTargets(HashSet<string> targetHashes, IEnumerable<CharacterProfile> allProfiles)
+    {
         SkinMatchResult? best = null;
         foreach (var profile in allProfiles)
         {

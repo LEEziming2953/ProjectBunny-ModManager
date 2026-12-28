@@ -18,6 +18,74 @@ public sealed class CharacterProfileTests : IDisposable
     }
 
     [Fact]
+    public void ScanMatcher_UsesProfileOrderAndOriginalPartScoring()
+    {
+        var svc = new CharacterProfileService(userProfilesDirectory: Path.Combine(_tempRoot, "profiles"));
+        var body = new CharacterPartProfile("Body", "Body", "AAAABBBB", [],
+            new PreSkinSignature("", "CCCCDDDD", ""), Dx12Vb1Hash: "11112222");
+        var skin = new CharacterSkinProfile("default", "Default", [], "1", [body]);
+        var first = new CharacterProfile("first", "First", [], [skin]);
+        var second = first with
+        {
+            Id = "second",
+            Skins = [skin with { Parts = [body with { Dx12IbHash = "33334444" }] }]
+        };
+        CharacterProfile[] profiles = [first, second];
+        var matcher = new CharacterProfileService.ScanMatcher(profiles);
+        var ini = "[TextureOverrideA]\nhash = 33334444\n[TextureOverrideB]\nhash = aaaabbbb";
+        Assert.Equal("first", matcher.Identify(ini)?.CharacterId);
+        Assert.Equal("second", matcher.Identify("[TextureOverrideA]\nhash = 33334444")?.CharacterId);
+        Assert.Null(matcher.Identify("[TextureOverrideA]\nhash = abcdef12"));
+        Assert.Null(matcher.Identify(string.Empty));
+
+        ini += "\n[TextureOverrideC]\nhash = 11112222\nmatch_cs_t0_hash = ccccdddd";
+        var result = matcher.Identify(ini);
+        Assert.NotNull(result);
+        Assert.Equal(7, result.MatchScore);
+        Assert.Equal("first", result.CharacterId);
+        Assert.Equal(new[] { "Body" }, result.MatchedPartIds);
+        Assert.Equal(JsonSerializer.Serialize(svc.IdentifyModSkin(ini, profiles)), JsonSerializer.Serialize(result));
+        Assert.Equal("second", new CharacterProfileService.ScanMatcher([second]).Identify(ini)?.CharacterId);
+    }
+
+    [Fact]
+    public void ScanMatcher_ScoresEveryOwnerOfASharedHashAndKeepsSkinOrder()
+    {
+        var part = new CharacterPartProfile("Body", "Body", "1234abcd", []);
+        var skin = new CharacterSkinProfile("default", "Default", [], "1", [part]);
+        var hair = part with { PartId = "Hair", Dx12IbHash = "", Dx12Vb1Hash = "1234ABCD" };
+        var stronger = skin with { SkinId = "alt", Parts = [part, hair] };
+        CharacterProfile[] profiles =
+        [
+            new("first", "First", [], [skin]),
+            new("second", "Second", [], [skin, stronger, stronger with { SkinId = "tie" }])
+        ];
+
+        var matcher = new CharacterProfileService.ScanMatcher(profiles);
+        const string ini = "[TextureOverrideBody]\nhash = 1234abcd";
+        var result = matcher.Identify(ini);
+        Assert.NotNull(result);
+        Assert.Equal("second", result.CharacterId);
+        Assert.Equal("alt", result.SkinId);
+        Assert.Equal(6, result.MatchScore);
+        Assert.Equal(new[] { "Body", "Hair" }, result.MatchedPartIds);
+        Assert.Null(matcher.Identify("[TextureOverrideBody_UncoveredSkip]\nhash = 1234abcd"));
+    }
+
+    [Theory]
+    [InlineData("hash = 1234ABCD")]
+    [InlineData("match_cs_t0_hash = 0123456789abcdef")]
+    public void ScanMatcher_FindsVb1AndPreSkinWithoutIb(string target)
+    {
+        var part = new CharacterPartProfile("Hair", "Hair", "", [],
+            new PreSkinSignature("", "0123456789ABCDEF", ""), Dx12Vb1Hash: "1234abcd");
+        var skin = new CharacterSkinProfile("alt", "Alt", [], "1", [part]);
+        var profile = new CharacterProfile("test", "Test", [], [skin]);
+        var matcher = new CharacterProfileService.ScanMatcher([profile]);
+        Assert.Equal("alt", matcher.Identify("[TextureOverrideA]\n" + target)?.SkinId);
+    }
+
+    [Fact]
     public void BundledRemielleProfile_LoadsDefaultSkinAndIdentifiesRemielleMod()
     {
         var svc = new CharacterProfileService(userProfilesDirectory: Path.Combine(_tempRoot, "user-profiles"));

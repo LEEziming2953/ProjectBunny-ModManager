@@ -2307,7 +2307,14 @@ public sealed class Dx12ModService
         var managedRoot = GetModsRoot(game);
         if (Directory.Exists(managedRoot))
         {
-            foreach (var modDir in Directory.GetDirectories(managedRoot).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+            var directories = Directory.GetDirectories(managedRoot);
+            // Small libraries rarely amortize building an index. A large library
+            // without any usable override targets still skips index construction.
+            const int indexThreshold = 20;
+            Func<string, SkinMatchResult?> identifySkin = directories.Length >= indexThreshold
+                ? new CharacterProfileService.ScanMatcher(loadedProfiles).Identify
+                : ini => _profileService.IdentifyModSkin(ini, loadedProfiles);
+            foreach (var modDir in directories.OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
             {
                 var recordPath = Path.Combine(modDir, InstallRecordName);
                 var identifier = Path.GetFileName(modDir);
@@ -2344,7 +2351,7 @@ public sealed class Dx12ModService
                     var hotkeys = D3dxIniParser.ExtractHotkeys(iniText);
                     var isExplicitUtility = string.Equals(record.Category?.Trim(), "Utility", StringComparison.OrdinalIgnoreCase)
                         || iniText.Contains("Converter V4 UI / 2D Texture Pack", StringComparison.OrdinalIgnoreCase);
-                    var skinMatch = isExplicitUtility ? null : _profileService.IdentifyModSkin(iniText, loadedProfiles);
+                    var skinMatch = isExplicitUtility ? null : identifySkin(iniText);
 
                     catalog.TryGetValue(entryHash, out var known);
                     var rawCharacter = overrides.GetValueOrDefault(identifier)
