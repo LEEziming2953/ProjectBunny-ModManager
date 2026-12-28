@@ -34,6 +34,49 @@ public sealed class Dx12ModServiceTests : IDisposable
     }
 
     [Fact]
+    public void ListMods_MatchesSmallLibraryAndReloadsProfilesOnTheNextLargeScan()
+    {
+        var profiles = new CharacterProfileService(searchDirectories: [],
+            userProfilesDirectory: Path.Combine(_tempRoot, "profiles"));
+        var service = new Dx12ModService(profileService: profiles,
+            characterCatalogPath: Path.Combine(_tempRoot, "no-catalog.json"));
+        var mods = service.GetModsRoot(_gameDir);
+        var part = new CharacterPartProfile("Body", "Body", "ABCD1234", []);
+        var skin = new CharacterSkinProfile("default", "Default", [], "1", [part]);
+        // Use existing IDs so the test doesn't extend the shared character registry.
+        profiles.SaveExtractedSkin("belle", "Belle", skin);
+
+        void AddMod(string id)
+        {
+            var dir = Directory.CreateDirectory(Path.Combine(mods, id)).FullName;
+            File.WriteAllText(Path.Combine(dir, Dx12ModService.InstallRecordName), """{"entry":"mod.ini"}""");
+            File.WriteAllText(Path.Combine(dir, "mod.ini"), "[TextureOverrideBody]\nhash = abcd1234\n");
+        }
+
+        AddMod("first");
+        var before = Assert.Single(service.ListMods(_gameDir));
+        Assert.Equal("belle", before.CharacterId);
+        for (int i = 0; i < 31; i++)
+            AddMod($"other-{i}");
+        var after = service.ListMods(_gameDir);
+        Assert.Equal(32, after.Count);
+        Assert.All(after, item => Assert.Equal(before.CharacterId, item.CharacterId));
+
+        // The next refresh must see changed fingerprints even with the same
+        // service instance and the same number of profiles and directories.
+        File.Move(Path.Combine(profiles.UserProfilesDirectory, "belle.json"),
+            Path.Combine(_tempRoot, "old.json"));
+        profiles.SaveExtractedSkin("wise", "Wise",
+            skin with { Parts = [part with { Dx12IbHash = "aabbccdd" }] });
+        File.WriteAllText(Path.Combine(mods, "first", "mod.ini"), "[TextureOverrideBody]\nhash = AABBCCDD\n");
+        var refreshed = service.ListMods(_gameDir);
+        Assert.Equal(32, refreshed.Count);
+        var matched = Assert.Single(refreshed, item => item.CharacterId is not null);
+        Assert.Equal("first", matched.Id);
+        Assert.Equal("wise", matched.CharacterId);
+    }
+
+    [Fact]
     public void InstallEnableConflictAndUninstall_FullLifecycleWorks()
     {
         var zipA = CreateDx12Zip("mod-a.zip", "ellen-skin-a", "Ellen Skin A", "Ellen Joe", "aabb1122");
