@@ -78,3 +78,8 @@
 
 - [CNB_分发更新迁移交接文档.md](infra/CNB_分发更新迁移交接文档.md)
 - [交接报告-ProjectBunny上游更新检查.md](infra/交接报告-ProjectBunny上游更新检查.md)
+
+## 六、构建与测试
+
+- [BUILD.md](BUILD.md) — 从源码构建、运行测试与发布打包
+- [BUILD.en.md](BUILD.en.md) — Build / test / publish from source (English)
