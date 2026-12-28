@@ -113,6 +113,11 @@ internal static class PresentAndControlFlowPass
         // 5. PureTex `$pb_skin_active` multi-skin coexistence guard.
         ApplySkinActiveGuardToPureTex(plan);
 
+        // 5.5. Unbox single-branch `if` guards referencing undeclared, never-written global `$var`
+        // (KB-056: in DX11 3DMigoto/ZZMI, `if $undeclared == 1` fails to parse and is dropped,
+        // causing its body `drawindexed` to execute unconditionally; synthesizing `= 0` hides it).
+        UnboxUndeclaredReadOnlyIfGuards(plan);
+
         // 6. `$pb_active` lifecycle wiring & undeclared global `$var` synthesis into MergedConstantsStmts.
         EnsurePbActiveAndDeclaredGlobals(plan);
     }
@@ -555,32 +560,19 @@ internal static class PresentAndControlFlowPass
             var presentStmts = new List<IniStmtNode>(sec.Statements.Count);
             foreach (var stmt in sec.Statements)
             {
-                var callsCompute = DrawLoweringPass.EnumerateAllStmts([stmt])
-                    .OfType<IniRunStmt>()
-                    .Any(r => computeCommandLists.Contains(r.TargetSection.Trim()));
-                var callsNonCompute = DrawLoweringPass.EnumerateAllStmts([stmt])
-                    .OfType<IniRunStmt>()
-                    .Any(r =>
-                    {
-                        var t = r.TargetSection.Trim();
-                        return !computeCommandLists.Contains(t) && !strippedSections.Contains(t);
-                    });
-
-                if (callsCompute && !callsNonCompute)
+                var (presentPart, deferredPart) = SplitPresentStmt(
+                    stmt,
+                    strippedSections,
+                    shapePipeResources,
+                    computeCommandLists,
+                    uiSavedSlotResources);
+                if (deferredPart is not null)
                 {
-                    var filtered = FilterPresentStmt(stmt, strippedSections, shapePipeResources, uiSavedSlotResources: null);
-                    if (filtered is not null)
-                    {
-                        deferredOut.Add(filtered);
-                    }
+                    deferredOut.Add(deferredPart);
                 }
-                else
+                if (presentPart is not null)
                 {
-                    var filtered = FilterPresentStmt(stmt, strippedSections, shapePipeResources, uiSavedSlotResources);
-                    if (filtered is not null)
-                    {
-                        presentStmts.Add(filtered);
-                    }
+                    presentStmts.Add(presentPart);
                 }
             }
 
@@ -593,6 +585,85 @@ internal static class PresentAndControlFlowPass
         return (keptSections, deferredOut);
     }
 
+    private static (IniStmtNode? PresentPart, IniStmtNode? DeferredPart) SplitPresentStmt(
+        IniStmtNode stmt,
+        IReadOnlySet<string> strippedSections,
+        IReadOnlySet<string> shapePipeResources,
+        IReadOnlySet<string> computeCommandLists,
+        IReadOnlySet<string>? uiSavedSlotResources)
+    {
+        var callsCompute = DrawLoweringPass.EnumerateAllStmts([stmt])
+            .OfType<IniRunStmt>()
+            .Any(r => computeCommandLists.Contains(r.TargetSection.Trim()));
+        if (!callsCompute)
+        {
+            return (FilterPresentStmt(stmt, strippedSections, shapePipeResources, uiSavedSlotResources), null);
+        }
+
+        var callsNonCompute = DrawLoweringPass.EnumerateAllStmts([stmt])
+            .OfType<IniRunStmt>()
+            .Any(r =>
+            {
+                var t = r.TargetSection.Trim();
+                return !computeCommandLists.Contains(t) && !strippedSections.Contains(t);
+            });
+        if (!callsNonCompute)
+        {
+            return (null, FilterPresentStmt(stmt, strippedSections, shapePipeResources, uiSavedSlotResources: null));
+        }
+
+        if (stmt is IniIfChainStmt ic)
+        {
+            var presentBranches = new List<IniIfBranch>(ic.Branches.Count);
+            var deferredBranches = new List<IniIfBranch>(ic.Branches.Count);
+            var hasPresent = false;
+            var hasDeferred = false;
+
+            foreach (var br in ic.Branches)
+            {
+                var condRaw = br.ConditionRaw is not null
+                    ? ExternalLibraryAdapter.NeutralizeStrippedExternalVarsInExpression(br.ConditionRaw)
+                    : null;
+                var condAst = br.ConditionAst;
+                if (condRaw is not null && !string.Equals(condRaw, br.ConditionRaw, StringComparison.Ordinal))
+                {
+                    condAst = IniExprParser.TryParse(condRaw, out _) ?? condAst;
+                }
+
+                var pBody = new List<IniStmtNode>();
+                var dBody = new List<IniStmtNode>();
+                foreach (var child in br.Body)
+                {
+                    var (pChild, dChild) = SplitPresentStmt(
+                        child,
+                        strippedSections,
+                        shapePipeResources,
+                        computeCommandLists,
+                        uiSavedSlotResources);
+                    if (pChild is not null)
+                    {
+                        pBody.Add(pChild);
+                        hasPresent = true;
+                    }
+                    if (dChild is not null)
+                    {
+                        dBody.Add(dChild);
+                        hasDeferred = true;
+                    }
+                }
+
+                presentBranches.Add(br with { ConditionRaw = condRaw, ConditionAst = condAst, Body = pBody });
+                deferredBranches.Add(br with { ConditionRaw = condRaw, ConditionAst = condAst, Body = dBody });
+            }
+
+            return (
+                hasPresent ? ic with { Branches = presentBranches } : null,
+                hasDeferred ? ic with { Branches = deferredBranches } : null);
+        }
+
+        return (null, FilterPresentStmt(stmt, strippedSections, shapePipeResources, uiSavedSlotResources: null));
+    }
+
     private static IniStmtNode? FilterPresentStmt(
         IniStmtNode stmt,
         IReadOnlySet<string> strippedSections,
@@ -602,12 +673,26 @@ internal static class PresentAndControlFlowPass
         switch (stmt)
         {
             case IniRunStmt r:
-                return strippedSections.Contains(r.TargetSection.Trim()) ? null : r;
+            {
+                var target = r.TargetSection.Trim();
+                if (strippedSections.Contains(target)) return null;
+                var syn = $"run = {target}";
+                if (ExternalLibraryAdapter.ShouldDropExternalStatementLine(syn, syn, preserveStandardRabbitFxPbrSlots: true))
+                {
+                    return null;
+                }
+                return r;
+            }
 
             case IniAssignmentStmt a:
             {
                 var lhs = a.LeftTarget.Trim();
                 var rhs = (a.CleanTargetExpr ?? a.RightRawValue).Trim();
+                var syn = $"{lhs} = {a.RightRawValue}";
+                if (ExternalLibraryAdapter.ShouldDropExternalStatementLine(syn, syn, preserveStandardRabbitFxPbrSlots: true))
+                {
+                    return null;
+                }
 
                 if (a.Modifier == IniBindModifier.CopyDesc && shapePipeResources.Contains(lhs))
                 {
@@ -638,6 +723,15 @@ internal static class PresentAndControlFlowPass
                     }
                 }
 
+                var neutRight = ExternalLibraryAdapter.NeutralizeStrippedExternalVarsInExpression(a.RightRawValue);
+                if (!string.Equals(neutRight, a.RightRawValue, StringComparison.Ordinal))
+                {
+                    var neutClean = a.CleanTargetExpr is not null
+                        ? ExternalLibraryAdapter.NeutralizeStrippedExternalVarsInExpression(a.CleanTargetExpr)
+                        : neutRight.Trim();
+                    return a with { RightRawValue = neutRight, CleanTargetExpr = neutClean };
+                }
+
                 return a;
             }
 
@@ -647,6 +741,15 @@ internal static class PresentAndControlFlowPass
                 var hasAnyActionable = false;
                 foreach (var br in ic.Branches)
                 {
+                    var condRaw = br.ConditionRaw is not null
+                        ? ExternalLibraryAdapter.NeutralizeStrippedExternalVarsInExpression(br.ConditionRaw)
+                        : null;
+                    var condAst = br.ConditionAst;
+                    if (condRaw is not null && !string.Equals(condRaw, br.ConditionRaw, StringComparison.Ordinal))
+                    {
+                        condAst = IniExprParser.TryParse(condRaw, out _) ?? condAst;
+                    }
+
                     var body = new List<IniStmtNode>(br.Body.Count);
                     foreach (var child in br.Body)
                     {
@@ -657,7 +760,7 @@ internal static class PresentAndControlFlowPass
                             hasAnyActionable = true;
                         }
                     }
-                    newBranches.Add(br with { Body = body });
+                    newBranches.Add(br with { ConditionRaw = condRaw, ConditionAst = condAst, Body = body });
                 }
                 return hasAnyActionable ? ic with { Branches = newBranches } : null;
             }
@@ -1081,6 +1184,177 @@ internal static class PresentAndControlFlowPass
 
     // --- 6. `$pb_active` Lifecycle & Undeclared Globals Synthesis ---
 
+    // --- 5.5. Unbox Undeclared Read-Only `if` Guards (DX11 3DMigoto/ZZMI Parity, KB-056) ---
+
+    /// <summary>
+    /// In DX11 3DMigoto/ZZMI, when an <c>if</c> condition references an undeclared global <c>$var</c>
+    /// (commonly left behind in stripped "Simple Toggle" free editions where the author deleted the
+    /// <c>[Constants]</c> declaration and <c>[KeySwap*]</c> section but left <c>if $swapkeyN == 1</c>
+    /// around <c>drawindexed</c>), the <c>if</c> line fails expression parsing and is discarded without
+    /// pushing onto the flow-control stack, so its body executes unconditionally.
+    /// Unboxing such single-branch guards before undeclared-global synthesis preserves DX11 parity
+    /// instead of synthesizing <c>global $var = 0</c> and hiding those meshes.
+    /// </summary>
+    public static void UnboxUndeclaredReadOnlyIfGuards(V4CompiledPlan plan)
+    {
+        var declaredOrWritten = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "$pb_active",
+            "$pb_skin_active"
+        };
+
+        foreach (var stmt in plan.MergedConstantsStmts)
+        {
+            if (stmt is IniVarDeclStmt { IsLocal: false } vd)
+            {
+                declaredOrWritten.Add(vd.VariableName);
+            }
+        }
+
+        void CollectWrittenFromStmts(IReadOnlyList<IniStmtNode> stmts)
+        {
+            var locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var s in DrawLoweringPass.EnumerateAllStmts(stmts))
+            {
+                if (s is IniVarDeclStmt { IsLocal: true } lv) locals.Add(lv.VariableName);
+            }
+            foreach (var s in DrawLoweringPass.EnumerateAllStmts(stmts))
+            {
+                if (s is IniAssignmentStmt a)
+                {
+                    var trimmed = a.LeftTarget.Trim();
+                    if (VarIdentifierRegex.IsMatch(trimmed) && !locals.Contains(trimmed))
+                    {
+                        declaredOrWritten.Add(trimmed);
+                    }
+                }
+            }
+        }
+
+        void CollectWrittenFromOps(IReadOnlyList<LoweredDrawOp> ops)
+        {
+            var locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var op in DrawLoweringPass.EnumerateAllOps(ops))
+            {
+                if (op is VarDeclOp { IsLocal: true } lv) locals.Add(lv.VariableName);
+            }
+            foreach (var op in DrawLoweringPass.EnumerateAllOps(ops))
+            {
+                if (op is AssignOp a)
+                {
+                    var trimmed = a.Target.Trim();
+                    if (VarIdentifierRegex.IsMatch(trimmed) && !locals.Contains(trimmed))
+                    {
+                        declaredOrWritten.Add(trimmed);
+                    }
+                }
+            }
+        }
+
+        foreach (var ks in plan.KeySections) CollectWrittenFromStmts(ks.Statements);
+        foreach (var ps in plan.PresentSections) CollectWrittenFromStmts(ps.Statements);
+        CollectWrittenFromStmts(plan.DeferredPreSkinComputeStmts);
+        foreach (var dp in plan.DrawPlans) CollectWrittenFromOps(dp.Operations);
+        foreach (var pt in plan.PureTexPlans)
+        {
+            if (pt.Operations is not null) CollectWrittenFromOps(pt.Operations);
+        }
+        foreach (var helperOps in plan.LoweredHelperCommandLists.Values) CollectWrittenFromOps(helperOps);
+
+        IReadOnlyList<LoweredDrawOp> RewriteOps(IReadOnlyList<LoweredDrawOp> ops, HashSet<string> locals)
+        {
+            var changed = false;
+            var result = new List<LoweredDrawOp>(ops.Count);
+            foreach (var op in ops)
+            {
+                if (op is BorrowedSo0ScopeOp bs)
+                {
+                    var inner = RewriteOps(bs.Body, locals);
+                    if (!ReferenceEquals(inner, bs.Body)) changed = true;
+                    result.Add(ReferenceEquals(inner, bs.Body) ? bs : bs with { Body = inner });
+                    continue;
+                }
+
+                if (op is IfChainOp ic)
+                {
+                    var newBranches = new List<LoweredIfBranch>(ic.Branches.Count);
+                    var branchChanged = false;
+                    foreach (var br in ic.Branches)
+                    {
+                        var inner = RewriteOps(br.Body, locals);
+                        if (!ReferenceEquals(inner, br.Body)) branchChanged = true;
+                        newBranches.Add(ReferenceEquals(inner, br.Body) ? br : br with { Body = inner });
+                    }
+
+                    if (newBranches.Count == 1
+                        && (newBranches[0].ConditionAst is not null || !string.IsNullOrWhiteSpace(newBranches[0].ConditionRaw)))
+                    {
+                        var br = newBranches[0];
+                        var condText = br.ConditionAst is not null
+                            ? IniExprPrinter.Print(br.ConditionAst)
+                            : br.ConditionRaw;
+                        var hasUndeclaredReadOnlyVar = !string.IsNullOrWhiteSpace(condText)
+                            && VarTokenRegex.Matches(condText).Any(m =>
+                                !locals.Contains(m.Value) && !declaredOrWritten.Contains(m.Value));
+                        if (hasUndeclaredReadOnlyVar)
+                        {
+                            result.AddRange(br.Body);
+                            changed = true;
+                            continue;
+                        }
+                    }
+
+                    if (branchChanged) changed = true;
+                    result.Add(branchChanged ? ic with { Branches = newBranches } : ic);
+                    continue;
+                }
+
+                result.Add(op);
+            }
+
+            return changed ? result : ops;
+        }
+
+        IReadOnlyList<LoweredDrawOp> ProcessSectionOps(IReadOnlyList<LoweredDrawOp> ops)
+        {
+            if (ops.Count == 0) return ops;
+            var locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var op in DrawLoweringPass.EnumerateAllOps(ops))
+            {
+                if (op is VarDeclOp { IsLocal: true } lv) locals.Add(lv.VariableName);
+            }
+            return RewriteOps(ops, locals);
+        }
+
+        foreach (var dp in plan.DrawPlans)
+        {
+            dp.Operations = ProcessSectionOps(dp.Operations);
+        }
+
+        for (var i = 0; i < plan.PureTexPlans.Count; i++)
+        {
+            var pt = plan.PureTexPlans[i];
+            if (pt.Operations is { Count: > 0 })
+            {
+                var updated = ProcessSectionOps(pt.Operations);
+                if (!ReferenceEquals(updated, pt.Operations))
+                {
+                    plan.PureTexPlans[i] = pt with { Operations = updated };
+                }
+            }
+        }
+
+        foreach (var helperName in plan.LoweredHelperCommandLists.Keys.ToList())
+        {
+            var ops = plan.LoweredHelperCommandLists[helperName];
+            var updated = ProcessSectionOps(ops);
+            if (!ReferenceEquals(updated, ops))
+            {
+                plan.LoweredHelperCommandLists[helperName] = updated;
+            }
+        }
+    }
+
     public static void EnsurePbActiveAndDeclaredGlobals(V4CompiledPlan plan)
     {
         var declaredGlobals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1229,8 +1503,17 @@ internal static class PresentAndControlFlowPass
                 {
                     cmdLists.Add(sec);
                 }
+                else if (sec.Kind == IniSectionKind.CustomShader
+                         && DrawLoweringPass.EnumerateAllStmts(sec.Statements).OfType<IniAssignmentStmt>()
+                             .Any(a => a.LeftTarget.Trim().Equals("cs", StringComparison.OrdinalIgnoreCase)
+                                       && !string.Equals((a.CleanTargetExpr ?? a.RightRawValue).Trim(), "null", StringComparison.OrdinalIgnoreCase)))
+                {
+                    texCsNames.Add(sec.Name);
+                }
             }
         }
+
+        set.UnionWith(texCsNames);
 
         foreach (var cmd in cmdLists)
         {

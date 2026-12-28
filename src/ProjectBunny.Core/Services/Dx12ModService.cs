@@ -44,6 +44,7 @@ public sealed class Dx12ModService
     public const string SharedRfxRunCommandListName = @"CommandList\PB\RFXRun";
     public const string SharedRfxDrawCommandListName = @"CommandList\PB\RFXDraw";
     public const string SharedRfxResetCommandListName = @"CommandList\PB\RFXReset";
+    public const string SharedRfxCutoutPrepassCommandListName = @"CommandList\PB\RFXCutoutPrepass";
     public const string SharedRfxPendingMaskResourceName = @"Resource\PB\RFXPendingMask";
     public const string SharedRfxPendingGlowResourceName = @"Resource\PB\RFXPendingGlow";
     public const string SharedRfxPendingHasFxVarName = @"$\PB\rfx_pending_has_fx";
@@ -57,6 +58,7 @@ public sealed class Dx12ModService
     public const string SharedRfxStartVarName = @"$\PB\rfx_start";
     public const string SharedRfxBaseVarName = @"$\PB\rfx_base";
     public const string SharedRfxAutoVarName = @"$\PB\rfx_auto";
+    public const string SharedRfxCutoutReadyVarName = @"$\PB\rfx_cutout_ready";
     public const string CaptureSuspendedFileName = "capture-suspended-includes.json";
     public const string ProbeSkipRelativePath = @"DX12ModManager\probe-skip.ini";
     public const string LegacyIni = "port.ini";
@@ -79,7 +81,8 @@ public sealed class Dx12ModService
     private static readonly HashSet<string> AllowedAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".ini", ".buf", ".bin", ".ib", ".vb", ".vb0", ".vb1", ".vb2", ".vb3", ".fmt", ".raw", ".dat",
-        ".dds", ".hlsl", ".hlsli", ".cso", ".dxil", ".dxbc", ".png", ".jpg", ".jpeg", ".tga", ".bmp",
+        ".assets", ".asset", ".bytes", ".res",
+        ".dds", ".hlsl", ".hlsli", ".cso", ".dxil", ".dxbc", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".webp",
         ".md", ".txt", ".json", ".tsv", ".csv"
     };
 
@@ -694,6 +697,7 @@ public sealed class Dx12ModService
             "global $rfx_start = 0\r\n" +
             "global $rfx_base = 0\r\n" +
             "global $rfx_auto = 0\r\n" +
+            "global $rfx_cutout_ready = 0\r\n" +
             "\r\n" +
             "[ShaderRegex_ArmDrawChain]\r\n" +
             "shader_model = ps_6_0\r\n" +
@@ -1666,6 +1670,7 @@ public sealed class Dx12ModService
             "$rfx_start = 0\r\n" +
             "$rfx_base = 0\r\n" +
             "$rfx_auto = 0\r\n" +
+            "$rfx_cutout_ready = 0\r\n" +
             "Resource\\PB\\RFXPendingMask = null\r\n" +
             "Resource\\PB\\RFXPendingGlow = null\r\n" +
             "Resource\\PB\\RFXMaskTex = null\r\n" +
@@ -1836,6 +1841,36 @@ public sealed class Dx12ModService
             "            run = CustomShader\\PB\\RFXCaptureGlow\r\n" +
             "        endif\r\n" +
             "        ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
+            "    endif\r\n" +
+            "endif\r\n" +
+            "$rfx_count = 0\r\n" +
+            "$rfx_start = 0\r\n" +
+            "$rfx_base = 0\r\n" +
+            "$rfx_auto = 0\r\n" +
+            "\r\n" +
+            "[CommandListRFXCutoutPrepass]\r\n" +
+            "$rfx_cutout_ready = 0\r\n" +
+            "if $rfx_active == 1 && $rfx_has_fx == 1 && Resource\\PB\\RFXMaskTex->width > 0\r\n" +
+            "    if $pb_is_outline_pass == 0 && ps != 2\r\n" +
+            "        if $pb_is_color_pass == 1 && o0->width > 0 && o0->height > 0 && (o0->format == 10 || o0->format == 26)\r\n" +
+            "            if Resource\\PB\\CurrentDiffuse->width > 0\r\n" +
+            "                ps-t3 = ref Resource\\PB\\RFXMaskTex\r\n" +
+            "                run = CustomShader\\PB\\RFXCutoutDepth\r\n" +
+            "                ps-t3 = ref Resource\\PB\\CurrentDiffuse\r\n" +
+            "            else\r\n" +
+            "                Resource\\PB\\RFXSavedT3 = ref ps-t3\r\n" +
+            "                ps-t3 = ref Resource\\PB\\RFXMaskTex\r\n" +
+            "                run = CustomShader\\PB\\RFXCutoutDepth\r\n" +
+            "                ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
+            "            endif\r\n" +
+            "            $rfx_cutout_ready = 1\r\n" +
+            "        elif o0->width == 0\r\n" +
+            "            Resource\\PB\\RFXSavedT3 = ref ps-t3\r\n" +
+            "            ps-t3 = ref Resource\\PB\\RFXMaskTex\r\n" +
+            "            run = CustomShader\\PB\\RFXCutoutDepth\r\n" +
+            "            ps-t3 = ref Resource\\PB\\RFXSavedT3\r\n" +
+            "            $rfx_cutout_ready = 2\r\n" +
+            "        endif\r\n" +
             "    endif\r\n" +
             "endif\r\n" +
             "$rfx_count = 0\r\n" +

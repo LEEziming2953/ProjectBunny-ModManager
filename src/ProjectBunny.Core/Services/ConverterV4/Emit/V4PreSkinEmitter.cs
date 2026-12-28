@@ -187,13 +187,45 @@ internal static class V4PreSkinEmitter
             sb.AppendLine("$pb_active = 1");
         }
 
+        var emittedActiveVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var flagLine in asm.ActiveFlagAssignments)
         {
             sb.AppendLine(flagLine);
+            var eqIdx = flagLine.IndexOf('=');
+            if (eqIdx > 0)
+            {
+                emittedActiveVars.Add(flagLine[..eqIdx].Trim());
+            }
         }
 
         if (asm.IsPrimaryPart && !plan.DeferredComputeAttached && plan.DeferredPreSkinComputeStmts.Count > 0)
         {
+            // Deferred [Present] compute bakes originally ran AFTER all 3D draws (when every sub-INI's
+            // `$*_active` flag was already 1). When hoisted into PreSkin (BEFORE 3D draws), mirror all
+            // active flags written by this character's draw plans so sub-INI bakes (e.g. WeaponColor)
+            // don't see `$*_active == 0` and silently skip.
+            foreach (var flag in plan.LegacyMatch.ActiveFlagsToInject)
+            {
+                if (emittedActiveVars.Add(flag))
+                {
+                    sb.AppendLine($"{flag} = 1");
+                }
+            }
+            foreach (var dp in plan.DrawPlans)
+            {
+                if (dp.VbGroup is null) continue;
+                foreach (var fl in dp.VbGroup.ActiveFlags)
+                {
+                    var eqIdx = fl.IndexOf('=');
+                    if (eqIdx <= 0) continue;
+                    var varName = fl[..eqIdx].Trim();
+                    if (emittedActiveVars.Add(varName))
+                    {
+                        sb.AppendLine(fl);
+                    }
+                }
+            }
+
             var deferredText = FormatStatements(plan.DeferredPreSkinComputeStmts);
             if (!string.IsNullOrWhiteSpace(deferredText))
             {

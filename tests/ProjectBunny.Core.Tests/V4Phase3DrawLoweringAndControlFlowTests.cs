@@ -925,4 +925,152 @@ public sealed class V4Phase3DrawLoweringAndControlFlowTests
         Assert.True(DdsChannelSampler.LooksSwappedLightMapAndMaterialMap(bc7MmStats, bc7LmStats));
         Assert.False(DdsChannelSampler.LooksSwappedLightMapAndMaterialMap(bc7LmStats, bc7MmStats));
     }
+
+    [Fact]
+    public void PresentAndControlFlowPass_UnboxesUndeclaredReadOnlyIfGuards_PreservingDx11SimpleToggleMeshes()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pb-v4-p3-undeclared-if-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            const string modIni = """
+                [Constants]
+                global $active1
+                global persist $swapkey2 = 1
+
+                [Present]
+                post $active1 = 0
+
+                [KeySwap2]
+                condition = $active1 == 1
+                key = vk_up
+                type = cycle
+                $swapkey2 = 1,0
+
+                [KeyOrphan]
+                condition = $active1 == 1
+                key = vk_down
+                type = cycle
+                $orphan_written = 0,1
+
+                [TextureOverrideBodyPos]
+                hash = 155737d9
+                vb0 = ResourceBodyPos
+                vb2 = ResourceBodyBlend
+                handling = skip
+                draw = 4, 0
+                $active1 = 1
+
+                [TextureOverrideBodyTex]
+                hash = 7af146a0
+                vb1 = ResourceBodyTex
+
+                [TextureOverrideBodyIB]
+                hash = 029c1f5a
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIB
+                run = CommandListBodyDraws
+
+                [CommandListBodyDraws]
+                drawindexed = 6, 0, 0
+                if $swapkey2 == 1
+                    drawindexed = 6, 6, 0
+                    if $swapkey10 == 1
+                        drawindexed = 6, 12, 0
+                    endif
+                endif
+                if $swapkey12 == 1
+                    drawindexed = 6, 18, 0
+                endif
+                if $orphan_written == 1
+                    drawindexed = 6, 24, 0
+                endif
+
+                [ResourceBodyPos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+
+                [ResourceBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+
+                [ResourceBodyTex]
+                type = Buffer
+                stride = 20
+                filename = tex.buf
+
+                [ResourceBodyIB]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                """;
+
+            File.WriteAllText(Path.Combine(tmpDir, "Yixuan.ini"), modIni);
+            File.WriteAllBytes(Path.Combine(tmpDir, "pos.buf"), new byte[4 * 40]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "blend.buf"), new byte[4 * 32]);
+            File.WriteAllBytes(Path.Combine(tmpDir, "tex.buf"), new byte[4 * 20]);
+            var ibBytes = new byte[30 * 4];
+            File.WriteAllBytes(Path.Combine(tmpDir, "body.ib"), ibBytes);
+
+            var part = new CharacterPartProfile(
+                PartId: "Body",
+                DisplayName: "Body",
+                Dx12IbHash: "904f87bc",
+                Ranges: [new PartDrawRange("BodyA", 0, 30)],
+                PreSkin: new PreSkinSignature("0e413398e86f7c2d", "70a9eeaf", "2f02e778"),
+                KnownDx11Hashes: ["029c1f5a"],
+                KnownDx11VbHashes: ["155737d9"],
+                Dx12Vb1Hash: "bbbbbbbb");
+            var skin = new CharacterSkinProfile(
+                SkinId: "default",
+                DisplayName: "Default",
+                Aliases: [],
+                GameVersion: "3.4.0",
+                Parts: [part]);
+            var profile = new CharacterProfile(
+                Id: "yixuan_test",
+                DisplayName: "YixuanTest",
+                Aliases: [],
+                Skins: [skin]);
+
+            using var vfs = ModSourceVfs.Open(tmpDir, iniOnly: false);
+            var meg = ModExecutionGraph.Build(vfs, tmpDir);
+            var sem = V4SemanticAnalyzer.Analyze(meg);
+            var plan = Dx11ProfileMatcher.MatchFromGraph(
+                meg, sem, tmpDir, [profile], "yixuan_test", "default", null, out _);
+            Assert.NotNull(plan);
+
+            CrossPartBorrowPass.Apply(plan);
+            GeometryMergePass.Apply(plan);
+            DrawLoweringPass.Apply(plan, useSharedCoreFallbackResources: true);
+            PresentAndControlFlowPass.Apply(plan);
+
+            var helperPrinted = LoweredDrawOpPrinter.PrintOps(plan.LoweredHelperCommandLists["CommandListBodyDraws"]);
+            // Undeclared read-only `$swapkey12` and nested `$swapkey10` guards are unboxed (matching DX11 ZZMI).
+            Assert.DoesNotContain("$swapkey12", helperPrinted, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("$swapkey10", helperPrinted, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("drawindexed = 6, 18, 0", helperPrinted);
+            Assert.Contains("drawindexed = 6, 12, 0", helperPrinted);
+            // Declared `$swapkey2` and key-written `$orphan_written` guards are preserved.
+            Assert.Contains("if $swapkey2 == 1", helperPrinted);
+            Assert.Contains("if $orphan_written == 1", helperPrinted);
+
+            // Undeclared read-only globals are NOT synthesized as `= 0`, while key-written `$orphan_written` IS.
+            var globalNames = plan.MergedConstantsStmts
+                .OfType<IniVarDeclStmt>()
+                .Where(v => v.IsGlobal)
+                .Select(v => v.VariableName)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Assert.DoesNotContain("$swapkey12", globalNames);
+            Assert.DoesNotContain("$swapkey10", globalNames);
+            Assert.Contains("$orphan_written", globalNames);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
 }

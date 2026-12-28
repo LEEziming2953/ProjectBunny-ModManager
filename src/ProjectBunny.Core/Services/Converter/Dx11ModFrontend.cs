@@ -1730,7 +1730,8 @@ internal static class Dx11ModFrontend
                 }
 
                 if (sName.StartsWith("CommandList", StringComparison.OrdinalIgnoreCase)
-                    && Regex.IsMatch(sBody, @"ShaderFixes\\help\.ini", RegexOptions.IgnoreCase))
+                    && Regex.IsMatch(sBody, @"ShaderFixes\\help\.ini", RegexOptions.IgnoreCase)
+                    && !HasSubstantiveBodyOutsideHelpIni(sBody, strippedOut))
                 {
                     strippedOut.Add(sName);
                     continue;
@@ -1768,7 +1769,9 @@ internal static class Dx11ModFrontend
                     var runTargets = Regex.Matches(sBody, @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase)
                         .Select(m => m.Groups[1].Value.Trim())
                         .ToList();
-                    if (runTargets.Count > 0 && runTargets.All(strippedOut.Contains))
+                    if (runTargets.Count > 0
+                        && runTargets.All(strippedOut.Contains)
+                        && !HasSubstantiveNonRunStatements(sBody))
                     {
                         strippedOut.Add(sName);
                         changed = true;
@@ -1776,6 +1779,51 @@ internal static class Dx11ModFrontend
                 }
             }
         }
+    }
+
+    private static bool HasSubstantiveBodyOutsideHelpIni(string sBody, HashSet<string> strippedOut)
+    {
+        foreach (var raw in sBody.Split(['\r', '\n']))
+        {
+            var line = raw.Trim();
+            var commentIdx = line.IndexOf(';');
+            if (commentIdx >= 0) line = line[..commentIdx].Trim();
+            if (string.IsNullOrEmpty(line)) continue;
+            if (Regex.IsMatch(line, @"^(?:if\b|elif\b|else\b|endif\b|local\s+\$)", RegexOptions.IgnoreCase)) continue;
+            if (ExternalLibraryAdapter.ShouldDropExternalStatementLine(line, line, preserveStandardRabbitFxPbrSlots: true)) continue;
+            if (Regex.IsMatch(line, @"^\$creditinfo\s*=", RegexOptions.IgnoreCase)) continue;
+
+            var runMatch = Regex.Match(line, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.IgnoreCase);
+            if (runMatch.Success)
+            {
+                var target = runMatch.Groups[1].Value.Trim();
+                if (!strippedOut.Contains(target))
+                {
+                    return true;
+                }
+                continue;
+            }
+
+            return true;
+        }
+        return false;
+    }
+
+    private static bool HasSubstantiveNonRunStatements(string sBody)
+    {
+        foreach (var raw in sBody.Split(['\r', '\n']))
+        {
+            var line = raw.Trim();
+            var commentIdx = line.IndexOf(';');
+            if (commentIdx >= 0) line = line[..commentIdx].Trim();
+            if (string.IsNullOrEmpty(line)) continue;
+            if (Regex.IsMatch(line, @"^(?:if\b|elif\b|else\b|endif\b|local\s+\$)", RegexOptions.IgnoreCase)) continue;
+            if (Regex.IsMatch(line, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=", RegexOptions.IgnoreCase)) continue;
+            if (ExternalLibraryAdapter.ShouldDropExternalStatementLine(line, line, preserveStandardRabbitFxPbrSlots: true)) continue;
+            if (Regex.IsMatch(line, @"^\$creditinfo\s*=", RegexOptions.IgnoreCase)) continue;
+            return true;
+        }
+        return false;
     }
 
     internal static List<string> ExtractTopLevelFlagAssignments(string body)

@@ -51,7 +51,7 @@ internal static class IrVerificationPass
 
     public static bool Verify(V4CompiledPlan plan)
     {
-        plan.VerificationDiagnostics.Clear();
+        plan.VerificationDiagnostics.RemoveAll(d => string.Equals(d.Pass, "IrVerificationPass", StringComparison.Ordinal));
 
         var knownCallables = BuildKnownCallables(plan);
         var knownResources = BuildKnownResources(plan);

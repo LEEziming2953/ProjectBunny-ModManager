@@ -39,7 +39,7 @@ public static class PortIniValidator
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex RunTargetRegex = new(
-        @"^[ \t]*(?:pre\s+|post\s+)?(?:run|cs_preskin_command_list)\s*=\s*([^\s;\r\n]+)",
+        @"^[ \t]*(?:pre\s+|post\s+)?(?:run|cs_preskin_command_list)\s*=\s*([^;\r\n]+)",
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex DrawCallRegex = new(
@@ -208,7 +208,8 @@ public static class PortIniValidator
                     || targetSec.Equals(Dx12ModService.SharedTtlBlendCustomShaderName, StringComparison.OrdinalIgnoreCase)
                     || targetSec.Equals(Dx12ModService.SharedRfxRunCommandListName, StringComparison.OrdinalIgnoreCase)
                     || targetSec.Equals(Dx12ModService.SharedRfxDrawCommandListName, StringComparison.OrdinalIgnoreCase)
-                    || targetSec.Equals(Dx12ModService.SharedRfxResetCommandListName, StringComparison.OrdinalIgnoreCase))
+                    || targetSec.Equals(Dx12ModService.SharedRfxResetCommandListName, StringComparison.OrdinalIgnoreCase)
+                    || targetSec.Equals(Dx12ModService.SharedRfxCutoutPrepassCommandListName, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -279,6 +280,7 @@ public static class PortIniValidator
                     || rawCrossVar.Equals(Dx12ModService.SharedRfxStartVarName, StringComparison.OrdinalIgnoreCase)
                     || rawCrossVar.Equals(Dx12ModService.SharedRfxBaseVarName, StringComparison.OrdinalIgnoreCase)
                     || rawCrossVar.Equals(Dx12ModService.SharedRfxAutoVarName, StringComparison.OrdinalIgnoreCase)
+                    || rawCrossVar.Equals(Dx12ModService.SharedRfxCutoutReadyVarName, StringComparison.OrdinalIgnoreCase)
                     || rawCrossVar.Equals(Dx12ModService.SharedSkipLightMapVarName, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;

@@ -52,7 +52,10 @@ internal sealed record DrawLoweringContext(
     IReadOnlySet<string>? DefinedCallables = null,
     HashSet<string>? DroppedUndefinedCallables = null,
     IReadOnlySet<string>? SkipPbSlots = null,
-    IReadOnlyDictionary<string, int>? SavedRawPsSlotResources = null);
+    IReadOnlyDictionary<string, int>? SavedRawPsSlotResources = null,
+    int? SingleIbIndexCount = null,
+    string? SingleIbResourceName = null,
+    List<Emit.V4DiagnosticEntry>? Diagnostics = null);
 
 /// <summary>
 /// Phase 3 unified AST draw lowering engine replacing the three parallel regex translators
@@ -215,6 +218,7 @@ internal static class DrawLoweringPass
                 definedCallables.Add(cb.SourceCommandListName);
         }
         var droppedUndefinedCallables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        plan.RfxCalledBlendCustomShaders.Clear();
         var (faceCalledCmdLists, nonFaceCalledCmdLists, rfxCalledCmdLists, uiCalledCmdLists) =
             ClassifyHelperCallers(plan, callableStmts);
         var drawOnly3dCmdLists = new HashSet<string>(faceCalledCmdLists, StringComparer.OrdinalIgnoreCase);
@@ -244,6 +248,29 @@ internal static class DrawLoweringPass
             var effStmts = CrossPartBorrowPass.GetEffectiveStatements(dp);
             var drawKey = GetDrawMatchKey(part);
             var drawKind = dp.GeometryMerge?.DrawKind ?? CompiledDrawKind.StandardGeometry;
+            if (drawKind == CompiledDrawKind.SkipOnlyRangeDraw
+                && !HasTopLevelHandlingSkip(effStmts)
+                && effStmts.Any(s => s is IniIfChainStmt))
+            {
+                var skipCtx = CreateSubContext(
+                    DrawLoweringMode.PureTexture,
+                    part.TextureSlotMap,
+                    knownResources,
+                    strippedSections,
+                    copyBlockedResources,
+                    uiSavedSlotResources,
+                    preservedCbPatch,
+                    useSharedCoreFallbackResources,
+                    targetSlotOverride: null,
+                    referencedResources,
+                    referencedCustomShaders,
+                    part.HasCensorSlotOffset,
+                    definedCallables: definedCallables,
+                    droppedUndefinedCallables: droppedUndefinedCallables);
+                dp.Operations = LowerSection(effStmts, skipCtx).ToList();
+                continue;
+            }
+
             var isPureTexRangeDraw = drawKind == CompiledDrawKind.PureTextureRangeDraw;
             var isConditionalGeomDraw = drawKind == CompiledDrawKind.ConditionalGeometryDraw;
             var isFaceDrawWithOutline = hasFaceOutlineFilter && part.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase);
@@ -624,6 +651,19 @@ internal static class DrawLoweringPass
                 && ibRenameMap.Count > 1
                 && frontend.IbWrapperHasDrawAutoHashes.Contains(draw.Dx11Hash);
 
+            int? singleIbIndexCount = null;
+            string? singleIbResourceName = null;
+            if (dp.GeometryMerge is { } singleGm
+                && singleGm.So0StaticPlan is null
+                && singleGm.MultiIbStaticPlan is null
+                && !singleGm.HasCrossPartDynamicVb0Borrow
+                && singleGm.DistinctIbResources is { Count: 1 } singleIbList
+                && TryGetIbIndexCount(meg.Vfs, meg.Resources, singleIbList[0], out var ibCount))
+            {
+                singleIbIndexCount = ibCount;
+                singleIbResourceName = singleIbList[0];
+            }
+
             var bodyCtx = new DrawLoweringContext(
                 Mode: DrawLoweringMode.Draw3D,
                 SlotMap: part.TextureSlotMap,
@@ -666,7 +706,10 @@ internal static class DrawLoweringPass
                 SkipPbSlots: dp.TargetRange.SkipPbSlots is { Count: > 0 } skipSlots
                     ? new HashSet<string>(skipSlots, StringComparer.OrdinalIgnoreCase)
                     : null,
-                SavedRawPsSlotResources: savedRawPsSlotResources);
+                SavedRawPsSlotResources: savedRawPsSlotResources,
+                SingleIbIndexCount: singleIbIndexCount,
+                SingleIbResourceName: singleIbResourceName,
+                Diagnostics: plan.VerificationDiagnostics);
 
             var loweredBody = LowerSection(effStmts, bodyCtx);
             var combinedOps = new List<LoweredDrawOp>(preambleOps.Count + loweredBody.Count + 4);
@@ -678,9 +721,12 @@ internal static class DrawLoweringPass
                 combinedOps.Add(new SetTexturesFlushOp(CensorHint: ToCensorHint(part.HasCensorSlotOffset)));
             }
 
-            // Explicit draw fallback when DX11 relied on an outer wrapper `drawindexed = auto`.
-            var hasExplicitDraw = HasTransitiveDrawCallInOps(combinedOps, callableStmts);
-            if (!hasExplicitDraw && isPureTexRangeDraw && dp.TargetRange.IndexCount > 0)
+            // Explicit draw fallback when DX11 relied on an outer wrapper `drawindexed = auto`,
+            // or when a PureTexRangeDraw (`isPureTexRangeDraw`) calls a conditional auxiliary helper
+            // (e.g. `FxBodyRedraw`) without itself issuing the primary range draw.
+            var hasDirectDraw = HasTransitiveDrawCallInOps(combinedOps, EmptyCallableStmts);
+            var hasExplicitDraw = hasDirectDraw || HasTransitiveDrawCallInOps(combinedOps, callableStmts);
+            if (!hasDirectDraw && isPureTexRangeDraw && dp.TargetRange.IndexCount > 0)
             {
                 combinedOps.Add(usesRabbitFx
                     ? new RfxDrawOp(dp.TargetRange.IndexCount, dp.TargetRange.FirstIndex, 0)
@@ -721,7 +767,9 @@ internal static class DrawLoweringPass
                     IsTopLevelDrawOverride = false,
                     InitialHasPendingPbSlots = false,
                     ScopePrefix = $"{part.PartId}:borrow:{bPlan.ProducerPart.PartId}",
-                    HasCensorSlotOffset = bPlan.ProducerPart.HasCensorSlotOffset
+                    HasCensorSlotOffset = bPlan.ProducerPart.HasCensorSlotOffset,
+                    SingleIbIndexCount = null,
+                    SingleIbResourceName = null
                 };
 
                 var bOps = LowerSection(bStmts, bCtx).ToList();
@@ -842,6 +890,10 @@ internal static class DrawLoweringPass
         foreach (var rcs in referencedCustomShaders)
         {
             helperQueue.Enqueue(rcs);
+            if (rfxCalledCmdLists.Contains(rcs))
+            {
+                plan.RfxCalledBlendCustomShaders.Add(rcs);
+            }
         }
 
         while (helperQueue.Count > 0)
@@ -1355,6 +1407,21 @@ internal static class DrawLoweringPass
             && int.TryParse(parsed.Start, out var dStart)
             && int.TryParse(parsed.Base ?? "0", out var dBase))
         {
+            if (ctx.LineDrawRemap is null
+                && ctx.DrawRemap is null
+                && ctx.SingleIbIndexCount is { } maxIdx
+                && dCount >= 0
+                && dStart >= maxIdx)
+            {
+                ctx.Diagnostics?.Add(new Emit.V4DiagnosticEntry(
+                    "V4_PRUNED_DEAD_DRAWINDEXED",
+                    Emit.V4DiagnosticSeverity.Warning,
+                    "DrawLoweringPass",
+                    ctx.ScopePrefix ?? string.Empty,
+                    $"已剪枝起点越界的死 drawindexed({dCount}, {dStart}, {dBase})（索引缓冲 {ctx.SingleIbResourceName} 长度仅 {maxIdx}）。"));
+                return;
+            }
+
             state.PendingConditionalAutoDraw = false;
             state.PendingConditionalAutoDrawDepth = -1;
             state.FlushPendingPbSlots(ops, LoweredDrawPhase.Normal);
@@ -1378,6 +1445,29 @@ internal static class DrawLoweringPass
         }
 
         ops.Add(new RawPassthroughOp($"{FormatPhasePrefix(draw.Phase)}drawindexed = {argsRaw}"));
+    }
+
+    private static bool TryGetIbIndexCount(
+        ModSourceVfs vfs,
+        IReadOnlyDictionary<string, ResourceGraphNode> resources,
+        string ibResName,
+        out int indexCount)
+    {
+        indexCount = 0;
+        if (!resources.TryGetValue(ibResName, out var ibNode)
+            || string.IsNullOrEmpty(ibNode.ResolvedVfsPath)
+            || !vfs.HasBytes(ibNode.ResolvedVfsPath))
+        {
+            return false;
+        }
+
+        var srcFmt = (ibNode.Properties.TryGetValue("format", out var fmt) ? fmt : "dxgi_format_r32_uint")
+            .ToLowerInvariant()
+            .Replace("dxgi_format_", string.Empty);
+        var elemBytes = srcFmt.Contains("r16", StringComparison.Ordinal) ? 2 : 4;
+        var bytes = vfs.ReadBytes(ibNode.ResolvedVfsPath);
+        indexCount = bytes.Length / elemBytes;
+        return true;
     }
 
     private static void LowerAssignment(
@@ -3439,6 +3529,12 @@ internal static class DrawLoweringPass
             }
         }
     }
+
+    private static bool HasTopLevelHandlingSkip(IReadOnlyList<IniStmtNode> stmts) =>
+        stmts.Any(s =>
+            s is IniAssignmentStmt a
+            && a.LeftTarget.Trim().Equals("handling", StringComparison.OrdinalIgnoreCase)
+            && (a.CleanTargetExpr ?? a.RightRawValue).Trim().Equals("skip", StringComparison.OrdinalIgnoreCase));
 
     internal static IEnumerable<LoweredDrawOp> EnumerateAllOps(IReadOnlyList<LoweredDrawOp> ops)
     {

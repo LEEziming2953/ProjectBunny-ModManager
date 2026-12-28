@@ -730,7 +730,8 @@
           "knownDx11VbHashes": [
             "b5c70816",
             "6c57cdb1",
-            "4e321bef"
+            "4e321bef",
+            "d1e95221"
           ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": {

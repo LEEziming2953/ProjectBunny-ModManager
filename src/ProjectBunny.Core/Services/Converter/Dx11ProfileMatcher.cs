@@ -325,6 +325,19 @@ internal static class Dx11ProfileMatcher
                                     {
                                         continue;
                                     }
+                                    // Face/EyeBrows never share a diffuse atlas with other IB parts. When an author
+                                    // stacks multiple `CommandListSkinTexture` IB triggers (e.g. FaceIB + Umbrella S1/S2/S3IB)
+                                    // before an uncatalogued `this =` override (e.g. `[TextureOverrideS]`), require either
+                                    // an exact texture-hash match or an explicit Face/Head/Makeup token before attaching to Face.
+                                    if (!hasExact
+                                        && pt.AssociatedSkinTextureIbHashes.Count > 1
+                                        && (ap.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase)
+                                            || ap.PartId.Equals("EyeBrows", StringComparison.OrdinalIgnoreCase))
+                                        && !Regex.IsMatch(pt.SectionName, @"(?:Face|Head|Makeup|Eye|Brow|Mouth|Pupil|Iris)", RegexOptions.IgnoreCase)
+                                        && !Regex.IsMatch(pt.Body, @"(?:Face|Head|Makeup|Eye|Brow|Mouth|Pupil|Iris)", RegexOptions.IgnoreCase))
+                                    {
+                                        continue;
+                                    }
                                     var apSlot = hasExact
                                         ? exactS
                                         : InferTextureSlotFromSectionName(pt.SectionName, ap.TextureSlotMap);
@@ -347,6 +360,13 @@ internal static class Dx11ProfileMatcher
                         p.KnownDx11Hashes is not null
                         && p.KnownDx11Hashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)));
                     var matchedViaIbHash = part is not null;
+
+                    if (part is null && pt.IsSkipOnly)
+                    {
+                        part = skin.Parts.FirstOrDefault(p =>
+                            p.KnownDx11VbHashes is not null
+                            && p.KnownDx11VbHashes.Any(h => h.Equals(pt.Dx11Hash, StringComparison.OrdinalIgnoreCase)));
+                    }
 
                     if (part is null && !pt.IsSkipOnly && !pt.IsFlagOnly)
                     {
@@ -593,6 +613,26 @@ internal static class Dx11ProfileMatcher
                 _ => false
             };
 
+        static bool IsStrictlyConditionalThisOverride(string body)
+        {
+            var depth = 0;
+            var hasConditionalThis = false;
+            foreach (var rawLine in body.Split(['\r', '\n']))
+            {
+                var line = rawLine.Split(';')[0].Trim();
+                if (string.IsNullOrEmpty(line)) continue;
+                if (Regex.IsMatch(line, @"^if\b", RegexOptions.IgnoreCase)) { depth++; continue; }
+                if (Regex.IsMatch(line, @"^endif\b", RegexOptions.IgnoreCase)) { if (depth > 0) depth--; continue; }
+                if (Regex.IsMatch(line, @"^(?:else\s+if|elif|else)\b", RegexOptions.IgnoreCase)) continue;
+                if (Regex.IsMatch(line, @"^this[ \t]*=", RegexOptions.IgnoreCase))
+                {
+                    if (depth == 0) return false;
+                    hasConditionalThis = true;
+                }
+            }
+            return hasConditionalThis;
+        }
+
         // Auto-distribute shared DX11 texture-hash overrides (`this = Resource...`) onto every matched 3D mesh part
         // whose live-probed `KnownDx11TextureHashes` (or its shared-atlas equivalence group) uses that exact DX11 texture hash.
         if (allClassicTexByHash.Count > 0)
@@ -621,6 +661,44 @@ internal static class Dx11ProfileMatcher
                         foreach (var sh in sHashes) hSet.Add(sh);
                     }
                 }
+
+                // Dual-skin shared-IB mods (e.g. Aria default robot + Dissonance robot sharing Form2Body IB `e5209571`)
+                // often guard each skin's `this =` texture hash override behind a skin-detector flag (`$active4 == 0/1`).
+                // Pool strictly-conditional overrides from sibling skins of the same character that share this exact Dx12IbHash.
+                if (!string.IsNullOrWhiteSpace(part.Dx12IbHash))
+                {
+                    foreach (var otherSkin in bestProfile.Skins)
+                    {
+                        if (ReferenceEquals(otherSkin, bestSkin)) continue;
+                        foreach (var otherPart in otherSkin.Parts)
+                        {
+                            if (!part.Dx12IbHash.Equals(otherPart.Dx12IbHash, StringComparison.OrdinalIgnoreCase)
+                                || otherPart.KnownDx11TextureHashes is not { Count: > 0 })
+                            {
+                                continue;
+                            }
+                            foreach (var (sKey, sHashes) in otherPart.KnownDx11TextureHashes)
+                            {
+                                var sNorm = Dx11IniSyntax.ResolveTextureSlot(sKey, part.TextureSlotMap);
+                                if (sNorm is not ("ps-t3" or "ps-t4" or "ps-t5" or "ps-t6")) continue;
+                                foreach (var sh in sHashes)
+                                {
+                                    if (!allClassicTexByHash.TryGetValue(sh, out var sibBody)
+                                        || !IsStrictlyConditionalThisOverride(sibBody))
+                                    {
+                                        continue;
+                                    }
+                                    if (!effectiveSlotHashes.TryGetValue(sNorm, out var hSet))
+                                    {
+                                        hSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                        effectiveSlotHashes[sNorm] = hSet;
+                                    }
+                                    hSet.Add(sh);
+                                }
+                            }
+                        }
+                    }
+                }
                 if (effectiveSlotHashes.Count == 0) continue;
 
                 var alreadyBound = CollectAlreadyBoundSlots(draw, part, vg);
@@ -644,12 +722,14 @@ internal static class Dx11ProfileMatcher
                     if (alreadyBound.Contains(normSlot)) continue;
                     // Phase 2.4 safety net: only auto-distribute when a single unambiguous texture hash in this
                     // part's (or shared-atlas group's) KnownDx11TextureHashes is overridden by the mod (or when
-                    // multiple matched hashes are 2048/1024 LOD aliases with identical override bodies).
+                    // multiple matched hashes are 2048/1024 LOD aliases with identical override bodies, OR when
+                    // every distinct matched body is strictly conditional and can be safely merged).
                     var hitHashes = texHashes
                         .Where(h => allClassicTexByHash.ContainsKey(h))
                         .Distinct(StringComparer.OrdinalIgnoreCase)
                         .ToList();
                     if (hitHashes.Count == 0) continue;
+                    string? mergedConditionalBody = null;
                     if (hitHashes.Count > 1 && DistinctNormalizedBodies(hitHashes, allClassicTexByHash).Count != 1)
                     {
                         var exclusiveHits = hitHashes
@@ -668,6 +748,27 @@ internal static class Dx11ProfileMatcher
                             {
                                 hitHashes = semanticHits;
                             }
+                            else if (hitHashes.All(h => IsStrictlyConditionalThisOverride(allClassicTexByHash[h])))
+                            {
+                                var seenNormBodies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                var distinctRawBodies = new List<string>();
+                                foreach (var h in hitHashes)
+                                {
+                                    var normBody = NormalizeClassicTexBody(allClassicTexByHash[h]);
+                                    if (seenNormBodies.Add(normBody))
+                                    {
+                                        distinctRawBodies.Add(allClassicTexByHash[h].Trim());
+                                    }
+                                }
+                                if (distinctRawBodies.Count > 0)
+                                {
+                                    mergedConditionalBody = string.Join("\n", distinctRawBodies);
+                                }
+                                else
+                                {
+                                    continue;
+                                }
+                            }
                             else
                             {
                                 continue;
@@ -675,7 +776,7 @@ internal static class Dx11ProfileMatcher
                         }
                     }
                     var hitHash = hitHashes[0];
-                    draw.SiblingTextures?.Add((normSlot, allClassicTexByHash[hitHash], hitHash));
+                    draw.SiblingTextures?.Add((normSlot, mergedConditionalBody ?? allClassicTexByHash[hitHash], hitHash));
                     alreadyBound.Add(normSlot);
                     attachedClassicXxmiCount++;
                 }

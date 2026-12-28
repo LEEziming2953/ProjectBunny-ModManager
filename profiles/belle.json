@@ -130,12 +130,12 @@
           "dx12Vb1Hash": null
         },
         {
-          "partId": "Hair",
-          "displayName": "\u5934\u53D1 (Hair)",
+          "partId": "Legs",
+          "displayName": "\u817F\u90E8 (Legs)",
           "dx12IbHash": "91dbea7b",
           "ranges": [
             {
-              "subpartName": "HairA",
+              "subpartName": "LegsA",
               "firstIndex": 0,
               "indexCount": 20610,
               "instances": 1,
@@ -154,17 +154,11 @@
             "originalVertexCount": 5049
           },
           "knownDx11Hashes": [
-            "aa9ffb85",
             "e6afd8d1",
             "6f4af7f6",
             "afba57b3"
           ],
           "knownDx11VbHashes": [
-            "76a50b18",
-            "a5e62ece",
-            "992d149f",
-            "2cf18f34",
-            "0f1d7b96",
             "b4cd8580",
             "e317bb99",
             "7217e342",
@@ -212,26 +206,23 @@
             ]
           },
           "knownDx12IbHashes": [
-            "91dbea7b",
-            "36513718"
+            "91dbea7b"
           ],
           "knownDx12T0Hashes": [
-            "e2373d07",
-            "b6e4590d"
+            "e2373d07"
           ],
           "knownDx12T1Hashes": [
-            "5e07b2bb",
-            "5051908e"
+            "5e07b2bb"
           ],
           "dx12Vb1Hash": null
         },
         {
-          "partId": "Part3",
-          "displayName": "\u914D\u4EF6/\u90E8\u4EF6 (Part3)",
+          "partId": "Hair",
+          "displayName": "\u5934\u53D1 (Hair)",
           "dx12IbHash": "36513718",
           "ranges": [
             {
-              "subpartName": "Part3A",
+              "subpartName": "HairA",
               "firstIndex": 0,
               "indexCount": 13377,
               "instances": 1,
@@ -685,6 +676,118 @@
           "knownDx12T1Hashes": [
             "96c2a4d4",
             "95138684"
+          ],
+          "dx12Vb1Hash": null
+        },
+        {
+          "partId": "Earrings",
+          "displayName": "\u8033\u73AF (Earrings)",
+          "dx12IbHash": "67f7fd9d",
+          "ranges": [
+            {
+              "subpartName": "EarringsA",
+              "firstIndex": 0,
+              "indexCount": 756,
+              "instances": 1,
+              "notes": null,
+              "materialGroup": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "65466797",
+            "t1BlendHash": "85ffadee",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 4,
+            "originalVertexCount": 267
+          },
+          "knownDx11Hashes": [
+            "07920753",
+            "8e772874",
+            "ebcb88c0"
+          ],
+          "knownDx11VbHashes": [
+            "28720ee7",
+            "a19721c0",
+            "9ebef387",
+            "c4e3b1e8",
+            "63f4dcaf",
+            "5e70d069",
+            "d795ff4e",
+            "1ef84eef",
+            "fe89c829",
+            "a2ee3518",
+            "2b0b1a3f",
+            "a7053fdb"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "67f7fd9d"
+          ],
+          "knownDx12T0Hashes": [
+            "65466797"
+          ],
+          "knownDx12T1Hashes": [
+            "85ffadee"
+          ],
+          "dx12Vb1Hash": null
+        },
+        {
+          "partId": "FaceShadow",
+          "displayName": "\u5218\u6D77\u9634\u5F71 (FaceShadow)",
+          "dx12IbHash": "311d98bd",
+          "ranges": [
+            {
+              "subpartName": "FaceShadowA",
+              "firstIndex": 0,
+              "indexCount": 4494,
+              "instances": 1,
+              "notes": null,
+              "materialGroup": null
+            }
+          ],
+          "preSkin": {
+            "csHash": "0e413398e86f7c2d",
+            "t0PositionHash": "5b6fdad2",
+            "t1BlendHash": "ff9ac81e",
+            "paletteSrvSlot": 2,
+            "blendStride": 32,
+            "threadsX": 64,
+            "boneCount": 35,
+            "originalVertexCount": 789
+          },
+          "knownDx11Hashes": [
+            "403eace9",
+            "c9db83ce",
+            "e84870b7"
+          ],
+          "knownDx11VbHashes": [
+            "c57bb4de",
+            "4c9e9bf9",
+            "73b749be",
+            "d077170c",
+            "77607a4b",
+            "cafde5f1",
+            "4318cad6",
+            "8a757b77",
+            "ea1d6ecd",
+            "598535c5",
+            "d0601ae2",
+            "274c0ef5"
+          ],
+          "textureSlotMap": null,
+          "knownDx11TextureHashes": null,
+          "knownDx12IbHashes": [
+            "311d98bd"
+          ],
+          "knownDx12T0Hashes": [
+            "5b6fdad2"
+          ],
+          "knownDx12T1Hashes": [
+            "ff9ac81e"
           ],
           "dx12Vb1Hash": null
         }

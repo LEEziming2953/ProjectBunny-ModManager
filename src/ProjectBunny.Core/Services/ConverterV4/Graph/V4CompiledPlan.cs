@@ -67,6 +67,8 @@ internal sealed class V4CompiledPlan
         = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> ReferencedBlendCustomShaders { get; }
         = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> RfxCalledBlendCustomShaders { get; }
+        = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, int> MergedBoneCeilingsByDx12IbHash { get; }
         = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> CbPatchAlignedUavResources { get; }

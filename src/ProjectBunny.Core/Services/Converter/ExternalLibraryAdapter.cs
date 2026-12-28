@@ -38,15 +38,15 @@ internal static class ExternalLibraryAdapter
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex StrippedExternalShaderEqRegex = new(
-        @"\b(?:ps|vs|cs|gs|hs|ds)[ \t]*==[ \t]*\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL|SlotFix)\\[A-Za-z0-9_.-]+",
+        @"\b(?:ps|vs|cs|gs|hs|ds)[ \t]*==[ \t]*\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL|SlotFix|KatFXMatcap|CustomPhysicsLib)\\[A-Za-z0-9_.\\-]+",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex StrippedExternalShaderNeqRegex = new(
-        @"\b(?:ps|vs|cs|gs|hs|ds)[ \t]*!=[ \t]*\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL|SlotFix)\\[A-Za-z0-9_.-]+",
+        @"\b(?:ps|vs|cs|gs|hs|ds)[ \t]*!=[ \t]*\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL|SlotFix|KatFXMatcap|CustomPhysicsLib)\\[A-Za-z0-9_.\\-]+",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex StrippedExternalVarExprRegex = new(
-        @"(?:\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL|SlotFix)\\[A-Za-z0-9_.-]+|@Resource\\(?:TTL|RabbitFX|TexFx)\\[A-Za-z0-9_.-]+)",
+        @"(?:\$\\(?:RabbitFX|TexFx|z?Healthbar|TTL|SlotFix|KatFXMatcap|CustomPhysicsLib)\\[A-Za-z0-9_.\\-]+|@Resource\\(?:TTL|RabbitFX|TexFx|KatFXMatcap|CustomPhysicsLib)\\[A-Za-z0-9_.\\-]+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static IReadOnlyList<ExternalLibraryDescriptor> Registry { get; } =
@@ -131,6 +131,24 @@ internal static class ExternalLibraryAdapter
             StatementLinePattern: new Regex(@"^(?:(?:(?:pre|post)[ \t]+)?run[ \t]*=[ \t]*CommandList\\(?:z?Healthbar)\\|\$\\(?:z?Healthbar)\\)", RegexOptions.IgnoreCase | RegexOptions.Compiled),
             PreflightDetectPattern: new Regex(@"(?:CommandList\\(?:z?Healthbar)\\|\$\\(?:z?Healthbar)\\)", RegexOptions.IgnoreCase | RegexOptions.Compiled),
             PreflightWarningMessage: "[外部库降级 · HP bar] 检测到 ZZMI 血条联动库（Healthbar）引用；当前 DX12 暂未接入血条读取，相关血量联动调用已安全剥离。"),
+
+        new(
+            LibraryId: "katfx-matcap",
+            DisplayName: "KatFXMatcap Optional Plugin",
+            Disposition: ExternalLibraryDisposition.SafeDegraded,
+            RunTargetPattern: new Regex(@"^(?:CommandList|CustomShader)\\KatFXMatcap\\", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            StatementLinePattern: new Regex(@"^(?:(?:(?:pre|post)[ \t]+)?run[ \t]*=[ \t]*(?:CommandList|CustomShader)\\KatFXMatcap\\|\$\\KatFXMatcap\\|Resource\\KatFXMatcap\\)", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            PreflightDetectPattern: null,
+            PreflightWarningMessage: null),
+
+        new(
+            LibraryId: "custom-physics-lib",
+            DisplayName: "CustomPhysicsLib Optional Plugin",
+            Disposition: ExternalLibraryDisposition.SafeDegraded,
+            RunTargetPattern: new Regex(@"^(?:CommandList|CustomShader)\\CustomPhysicsLib\\", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            StatementLinePattern: new Regex(@"^(?:(?:(?:pre|post)[ \t]+)?run[ \t]*=[ \t]*(?:CommandList|CustomShader)\\CustomPhysicsLib\\|\$\\CustomPhysicsLib\\|Resource\\CustomPhysicsLib\\)", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            PreflightDetectPattern: null,
+            PreflightWarningMessage: null),
     ];
 
     /// <summary>

@@ -23,7 +23,7 @@ public sealed class ModDiagnosticService
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex RunCmdRegex = new(
-        @"^run\s*=\s*([^\s;]+)",
+        @"^run\s*=\s*([^;\r\n]+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private readonly Dx12ModService _modService;

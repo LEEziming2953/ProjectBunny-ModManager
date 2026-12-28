@@ -3326,6 +3326,7 @@ internal static class PreSkinChainBuilder
         var hoistedMorphNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var morphUavSlotByShader = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var morphSectionIdxByShader = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var deferredResourceUpdates = new List<(string Name, Dictionary<string, string> Properties)>();
 
         foreach (var info in remainingMorphs)
         {
@@ -3409,7 +3410,7 @@ internal static class PreSkinChainBuilder
                             {
                                 ["type"] = "StructuredBuffer"
                             };
-                            meg.Resources[rhs] = srvNode with { Properties = updatedProps };
+                            deferredResourceUpdates.Add((rhs, updatedProps));
                         }
 
                         newStmts.Add(new IniAssignmentStmt(a2.LineNumber, a2.Phase, a2.LeftTarget, rhs, CleanTargetExpr: rhs));
@@ -3441,6 +3442,13 @@ internal static class PreSkinChainBuilder
 
         if (morphUavSlotByShader.Count == 0)
         {
+            foreach (var (resName, newProps) in deferredResourceUpdates)
+            {
+                if (meg.Resources.TryGetValue(resName, out var existingNode))
+                {
+                    meg.Resources[resName] = existingNode with { Properties = newProps };
+                }
+            }
             return;
         }
 
@@ -3546,7 +3554,8 @@ internal static class PreSkinChainBuilder
                     var uavBind = new IniAssignmentStmt(
                         0, IniStmtPhase.Normal, $"cs-u{matchedUavSlot}", outPosRes, CleanTargetExpr: outPosRes);
                     var dispatchIdx = mStmts.FindIndex(s =>
-                        s is IniAssignmentStmt da && da.LeftTarget.Equals("dispatch", StringComparison.OrdinalIgnoreCase));
+                        (s is IniDrawStmt d && d.DrawCommand.Equals("dispatch", StringComparison.OrdinalIgnoreCase))
+                        || (s is IniAssignmentStmt da && da.LeftTarget.Equals("dispatch", StringComparison.OrdinalIgnoreCase)));
                     if (dispatchIdx >= 0) mStmts.Insert(dispatchIdx, uavBind);
                     else mStmts.Add(uavBind);
                     meg.EmittedStandaloneMorphShaderSections[mIdx] = mSec with { Statements = mStmts };
@@ -3571,14 +3580,17 @@ internal static class PreSkinChainBuilder
                     new IniRunStmt(0, IniStmtPhase.Normal, runTarget)
                 ]);
 
-                // 4. Configure `<BasePosRes>` as pure typed R32_FLOAT Buffer (no stride=40) and `<OutPosRes>` as RWBuffer<float>.
+                // 4. Defer `<BasePosRes>` (typed R32_FLOAT Buffer, no stride=40) and `<OutPosRes>` (`RWBuffer<float>`)
+                // property updates until AFTER all `ReplaceSectionStatements` calls finish (since ReplaceSectionStatements
+                // triggers RebuildIndexes() and would otherwise clobber earlier parts' updates in multi-part loops, while
+                // mutating AST `filename` directly would hide VfsByteLength from V4SemanticAnalyzer).
                 var newBaseProps = new Dictionary<string, string>(baseNode.Properties, StringComparer.OrdinalIgnoreCase)
                 {
                     ["type"] = "Buffer",
                     ["format"] = "DXGI_FORMAT_R32_FLOAT"
                 };
                 newBaseProps.Remove("stride");
-                meg.Resources[basePosRes] = baseNode with { Properties = newBaseProps };
+                deferredResourceUpdates.Add((basePosRes, newBaseProps));
 
                 var newOutProps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 {
@@ -3586,7 +3598,7 @@ internal static class PreSkinChainBuilder
                     ["format"] = "DXGI_FORMAT_R32_FLOAT",
                     ["array"] = floatCount.ToString()
                 };
-                meg.Resources[outPosRes] = outNode with { Properties = newOutProps };
+                deferredResourceUpdates.Add((outPosRes, newOutProps));
 
                 meg.RetainedExtraResourceNames.Add(basePosRes);
                 meg.RetainedExtraResourceNames.Add(outPosRes);
@@ -3600,6 +3612,14 @@ internal static class PreSkinChainBuilder
                     vertCount,
                     floatCount,
                     dispatch64);
+            }
+        }
+
+        foreach (var (resName, newProps) in deferredResourceUpdates)
+        {
+            if (meg.Resources.TryGetValue(resName, out var existingNode))
+            {
+                meg.Resources[resName] = existingNode with { Properties = newProps };
             }
         }
 

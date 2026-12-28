@@ -137,6 +137,31 @@ public sealed class Dx12ModServiceTests : IDisposable
     }
 
     [Fact]
+    public void InstallZip_AllowsObfuscatedAssetsExtension()
+    {
+        var assetsZip = Path.Combine(_tempRoot, "obfuscated-assets.zip");
+        using (var archive = ZipFile.Open(assetsZip, ZipArchiveMode.Create))
+        {
+            var manifest = JsonSerializer.Serialize(new
+            {
+                format = "project-bunny-dx12",
+                id = "zhao-obfuscated-assets",
+                name = "Zhao Obfuscated Assets",
+                entry = "port_v2.ini",
+                character = "Zhao"
+            });
+            AddEntry(archive, "dx12-mod.json", manifest);
+            AddEntry(archive, "PortMeshes/de5321b3-6e58-454a-8129-3192702361e9.assets", "MESH");
+            AddEntry(archive, "port_v2.ini", "[ResourcePos]\ntype = Buffer\nstride = 40\nfilename = PortMeshes\\de5321b3-6e58-454a-8129-3192702361e9.assets\n[TextureOverride_PreSkin_A]\ncs_palette_srv_slot = 2\n");
+        }
+
+        var res = _service.InstallZip(_gameDir, assetsZip, enableAfterInstall: false);
+        Assert.Equal("zhao-obfuscated-assets", res.InstalledModId);
+        var installedAsset = Path.Combine(_gameDir, "DX12ModManager", "mods", "zhao-obfuscated-assets", "PortMeshes", "de5321b3-6e58-454a-8129-3192702361e9.assets");
+        Assert.True(File.Exists(installedAsset));
+    }
+
+    [Fact]
     public void SetCaptureMode_AutoSuspendsActiveModsAndSmartRestoresOnExit()
     {
         var zipEllenA = CreateDx12Zip("cap-ellen-a.zip", "cap-ellen-a", "Ellen Old", "Ellen Joe", "aa110001");

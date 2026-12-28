@@ -24,6 +24,17 @@ internal static class V4DrawEmitter
         @"(?<![\\A-Za-z0-9_.])\$[A-Za-z_][A-Za-z0-9_]*",
         RegexOptions.Compiled);
 
+    /// <summary>
+    /// Standard engine fullscreen post-process / blit passes share a generic 4-vertex, 6-index unit quad IB
+    /// (e.g. Sunna's Tamagotchi screen IB <c>7070e9fb</c>, <c>firstIndex=0, indexCount=6, originalVertexCount=4</c>).
+    /// Emitting an IB-only PureTex or Skip override on such a quad IB intercepts fullscreen world blits
+    /// whenever the character is active, freezing the character screen and turning the overworld black.
+    /// </summary>
+    internal static bool IsSharedUnitQuadRange(CharacterPartProfile part, PartDrawRange range) =>
+        range.FirstIndex == 0
+        && range.IndexCount == 6
+        && (part.PreSkin is null || part.PreSkin.OriginalVertexCount <= 4);
+
     public static string Emit(
         V4CompiledPlan plan,
         V4AssetManifest assets,
@@ -209,6 +220,34 @@ internal static class V4DrawEmitter
         var matCapSet = meg.MatCapArrayResourceNames;
         var emittedDrawRangeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        // Precompute RabbitFX cutout prepass wrappers for caller-PSO BLEND_FACTOR CustomShaders called from RFX hosts.
+        var rfxBlendWrappers = new Dictionary<string, RfxBlendWrapperPlan>(StringComparer.OrdinalIgnoreCase);
+        var rfxBlendRunRenameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var csName in plan.ReferencedBlendCustomShaders)
+        {
+            if (!plan.RfxCalledBlendCustomShaders.Contains(csName)) continue;
+            if (!plan.BlendCustomShaderSections.TryGetValue(csName, out var csSec)) continue;
+            string csBody;
+            if (plan.LoweredHelperCommandLists.TryGetValue(csSec.Name, out var loweredCs))
+            {
+                var boundCs = BindOps(loweredCs, null, null, null, null, matCapSet, false);
+                csBody = LoweredDrawOpPrinter.PrintOps(boundCs);
+            }
+            else
+            {
+                csBody = FormatSectionBodyTrimmed(csSec);
+            }
+            var sanitized = V3ScheduleEmitter.SanitizeCallerBlendCustomShader(csBody);
+            if (TryBuildRfxBlendWrapper(csSec.Name, sanitized, out var wrapper))
+            {
+                rfxBlendWrappers[csSec.Name] = wrapper;
+                rfxBlendRunRenameMap[csSec.Name] = wrapper.WrapperCmdListName;
+            }
+        }
+        IReadOnlyDictionary<string, string>? activeRunRenameMap = rfxBlendRunRenameMap.Count > 0
+            ? rfxBlendRunRenameMap
+            : null;
+
         // 9. Emit `[TextureOverride_{Part}_{Sub}_{idx}Draw]` sections.
         for (var i = 0; i < plan.DrawPlans.Count; i++)
         {
@@ -270,7 +309,24 @@ internal static class V4DrawEmitter
 
                 bodySb.AppendLine($"[TextureOverride_{part.PartId}_{range.SubpartName}_{drawIdx}Draw]");
                 EmitDrawMatchHeaders(bodySb, part, range);
-                bodySb.AppendLine("handling = skip");
+
+                var conditionalSkipBody = drawKind == CompiledDrawKind.SkipOnlyRangeDraw
+                    && dp.Operations is { Count: > 0 }
+                    && DrawLoweringPass.EnumerateAllOps(dp.Operations).Any(op =>
+                        op is AssignOp a
+                        && a.Target.Trim().Equals("handling", StringComparison.OrdinalIgnoreCase)
+                        && a.ValueExpr.Trim().Equals("skip", StringComparison.OrdinalIgnoreCase))
+                    ? LoweredDrawOpPrinter.PrintOps(dp.Operations).TrimEnd()
+                    : null;
+
+                if (string.IsNullOrWhiteSpace(conditionalSkipBody))
+                {
+                    bodySb.AppendLine("handling = skip");
+                }
+                else if (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0)
+                {
+                    bodySb.AppendLine("$pb_active = 1");
+                }
 
                 var skipFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (dp.VbGroup is not null)
@@ -293,6 +349,10 @@ internal static class V4DrawEmitter
                         var vn = fl.Split('=')[0].Trim();
                         if (skipFlags.Add(vn)) bodySb.AppendLine(fl);
                     }
+                }
+                if (!string.IsNullOrWhiteSpace(conditionalSkipBody))
+                {
+                    bodySb.AppendLine(conditionalSkipBody);
                 }
                 bodySb.AppendLine();
                 continue;
@@ -410,7 +470,8 @@ internal static class V4DrawEmitter
                 isConditionalGeomDraw,
                 plan.NeedsCurrentIbTracker,
                 plan.NeedsCurrentVb1Tracker,
-                borrowedByIndex);
+                borrowedByIndex,
+                activeRunRenameMap);
 
             if (drawAssets.SingleIbDrawRemap is not null)
             {
@@ -436,19 +497,39 @@ internal static class V4DrawEmitter
         }
 
         // 10. Standalone `Skip` PureTex overrides (unconditional or conditional `if $var == 1 / handling = skip / endif`).
+        // Group by (drawHash, PartId) so multiple sub-INIs targeting the same part (e.g. main INI + standalone hair INI
+        // both conditionally skipping FaceShadow) are merged into one section instead of dropping the 2nd override.
         var ptIdx = 0;
-        foreach (var pt in plan.PureTexPlans.Where(p => p.Override.IsSkipOnly))
+        foreach (var skipGroup in plan.PureTexPlans
+                     .Where(p => p.Override.IsSkipOnly)
+                     .GroupBy(p => $"{GetDrawMatchHash(p.TargetPart).ToLowerInvariant()}|{p.TargetPart.PartId.ToLowerInvariant()}", StringComparer.OrdinalIgnoreCase))
         {
             ptIdx++;
-            var drawHash = GetDrawMatchHash(pt.TargetPart);
-            var skipBody = pt.Operations is { Count: > 0 }
-                ? LoweredDrawOpPrinter.PrintOps(pt.Operations).TrimEnd()
-                : "handling = skip";
-            if (string.IsNullOrWhiteSpace(skipBody))
+            var firstPt = skipGroup.First();
+            var drawHash = GetDrawMatchHash(firstPt.TargetPart);
+            var skipBodies = new List<string>();
+            var hasUnconditionalSkip = false;
+            foreach (var pt in skipGroup)
             {
-                skipBody = "handling = skip";
+                var sbPart = pt.Operations is { Count: > 0 }
+                    ? LoweredDrawOpPrinter.PrintOps(pt.Operations).TrimEnd()
+                    : "handling = skip";
+                if (string.IsNullOrWhiteSpace(sbPart)
+                    || string.Equals(sbPart.Trim(), "handling = skip", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasUnconditionalSkip = true;
+                    break;
+                }
+                if (!skipBodies.Contains(sbPart, StringComparer.Ordinal))
+                {
+                    skipBodies.Add(sbPart);
+                }
             }
-            var skipRanges = pt.TargetPart.Ranges
+            var skipBody = hasUnconditionalSkip || skipBodies.Count == 0
+                ? "handling = skip"
+                : string.Join(Environment.NewLine, skipBodies);
+
+            var skipRanges = firstPt.TargetPart.Ranges
                 .Where(r => r.IndexCount > 0 && !emittedDrawRangeKeys.Contains($"{drawHash.ToLowerInvariant()}:{r.FirstIndex}:{r.IndexCount}"))
                 .ToList();
             if (skipRanges.Count > 0)
@@ -456,10 +537,16 @@ internal static class V4DrawEmitter
                 for (var rIdx = 0; rIdx < skipRanges.Count; rIdx++)
                 {
                     var rng = skipRanges[rIdx];
+                    if (IsSharedUnitQuadRange(firstPt.TargetPart, rng))
+                    {
+                        bodySb.AppendLine($"; [V4 Guard] Skipped shared unit-quad IB {drawHash} (firstIndex=0, indexCount=6) for {firstPt.TargetPart.PartId} to prevent fullscreen post-process collision.");
+                        bodySb.AppendLine();
+                        continue;
+                    }
                     emittedDrawRangeKeys.Add($"{drawHash.ToLowerInvariant()}:{rng.FirstIndex}:{rng.IndexCount}");
                     var rangeSuffix = skipRanges.Count == 1 ? string.Empty : $"_r{rIdx}";
-                    bodySb.AppendLine($"[TextureOverride_{pt.TargetPart.PartId}_Skip_{ptIdx}{rangeSuffix}]");
-                    EmitDrawMatchHeaders(bodySb, pt.TargetPart, rng);
+                    bodySb.AppendLine($"[TextureOverride_{firstPt.TargetPart.PartId}_Skip_{ptIdx}{rangeSuffix}]");
+                    EmitDrawMatchHeaders(bodySb, firstPt.TargetPart, rng);
                     if (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0)
                     {
                         bodySb.AppendLine("$pb_active = 1");
@@ -468,10 +555,10 @@ internal static class V4DrawEmitter
                     bodySb.AppendLine();
                 }
             }
-            else if (!pt.TargetPart.Ranges.Any(r => r.IndexCount > 0))
+            else if (!firstPt.TargetPart.Ranges.Any(r => r.IndexCount > 0))
             {
-                bodySb.AppendLine($"[TextureOverride_{pt.TargetPart.PartId}_Skip_{ptIdx}]");
-                EmitDrawMatchHeaders(bodySb, pt.TargetPart);
+                bodySb.AppendLine($"[TextureOverride_{firstPt.TargetPart.PartId}_Skip_{ptIdx}]");
+                EmitDrawMatchHeaders(bodySb, firstPt.TargetPart);
                 if (plan.PbActiveSynthesized || plan.OffscreenBakePlans.Count > 0)
                 {
                     bodySb.AppendLine("$pb_active = 1");
@@ -502,6 +589,12 @@ internal static class V4DrawEmitter
             }
             else
             {
+                if (IsSharedUnitQuadRange(unc.Part, unc.Range))
+                {
+                    bodySb.AppendLine($"; [V4 Guard] Skipped uncovered unit-quad IB {drawHash} (firstIndex=0, indexCount=6) for {unc.Part.PartId} to prevent fullscreen post-process collision.");
+                    bodySb.AppendLine();
+                    continue;
+                }
                 bodySb.AppendLine($"[TextureOverride_{unc.Part.PartId}_{safeSub}_UncoveredSkip]");
                 EmitDrawMatchHeaders(bodySb, unc.Part, unc.Range);
                 bodySb.AppendLine("handling = skip");
@@ -626,6 +719,12 @@ internal static class V4DrawEmitter
             {
                 foreach (var rng in availableRanges)
                 {
+                    if (IsSharedUnitQuadRange(part, rng))
+                    {
+                        bodySb.AppendLine($"; [V4 Guard] Skipped shared unit-quad IB {drawHash} (firstIndex=0, indexCount=6) for {part.PartId}/{rng.SubpartName} to prevent fullscreen post-process collision.");
+                        bodySb.AppendLine();
+                        continue;
+                    }
                     emittedDrawRangeKeys.Add($"{drawHash.ToLowerInvariant()}:{rng.FirstIndex}:{rng.IndexCount}");
                     bodySb.AppendLine($"[TextureOverride_{part.PartId}_{rng.SubpartName}_{ptIdx}PureTex]");
                     EmitDrawMatchHeaders(bodySb, part, rng);
@@ -763,7 +862,8 @@ internal static class V4DrawEmitter
                     matCapSet,
                     false,
                     plan.NeedsCurrentIbTracker,
-                    plan.NeedsCurrentVb1Tracker);
+                    plan.NeedsCurrentVb1Tracker,
+                    runTargetRenameMap: activeRunRenameMap);
                 var printed = LoweredDrawOpPrinter.PrintOps(boundHelper);
                 if (!string.IsNullOrWhiteSpace(printed))
                 {
@@ -804,12 +904,25 @@ internal static class V4DrawEmitter
             if (!assets.TexComputeShaderFiles.TryGetValue(texCs.Name, out var outCsFile)) continue;
             bodySb.AppendLine($"[{texCs.Name}]");
             bodySb.AppendLine($@"cs = shaders\{outCsFile}");
+            var hasExplicitT120 = Regex.IsMatch(texCs.Body, @"^[ \t]*cs-t120[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            var needsIniParamsT120 = !hasExplicitT120
+                && Regex.IsMatch(texCs.Body, @"^[ \t]*[xyzw]\d+[ \t]*=", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            var emittedT120 = false;
             foreach (var rawLine in texCs.Body.Split(['\r', '\n']))
             {
                 var t = rawLine.Trim();
                 if (string.IsNullOrEmpty(t) || t.StartsWith(';')) continue;
                 if (Regex.IsMatch(t, @"^cs\s*=", RegexOptions.IgnoreCase)) continue;
+                if (needsIniParamsT120 && !emittedT120 && Regex.IsMatch(t, @"^dispatch\s*=", RegexOptions.IgnoreCase))
+                {
+                    bodySb.AppendLine("cs-t120 = IniParams");
+                    emittedT120 = true;
+                }
                 bodySb.AppendLine(t);
+            }
+            if (needsIniParamsT120 && !emittedT120)
+            {
+                bodySb.AppendLine("cs-t120 = IniParams");
             }
             bodySb.AppendLine();
         }
@@ -819,6 +932,34 @@ internal static class V4DrawEmitter
         {
             if (!plan.BlendCustomShaderSections.TryGetValue(csName, out var csSec)) continue;
             bodySb.AppendLine($"[{csSec.Name}]");
+            if (rfxBlendWrappers.TryGetValue(csSec.Name, out var wrapper))
+            {
+                bodySb.AppendLine(wrapper.SanitizedBody);
+                bodySb.AppendLine();
+                bodySb.AppendLine($"[{wrapper.CutoutCsName}]");
+                bodySb.AppendLine(wrapper.CutoutBody);
+                bodySb.AppendLine();
+                bodySb.AppendLine($"[{wrapper.WrapperCmdListName}]");
+                if (wrapper.IsAuto)
+                {
+                    bodySb.AppendLine(@"$\\PB\\rfx_auto = 1".Replace(@"\\", @"\"));
+                }
+                else
+                {
+                    bodySb.AppendLine(@"$\\PB\\rfx_auto = 0".Replace(@"\\", @"\"));
+                    bodySb.AppendLine($@"$\PB\rfx_count = {wrapper.CountExpr}");
+                    bodySb.AppendLine($@"$\PB\rfx_start = {wrapper.StartExpr}");
+                    bodySb.AppendLine($@"$\PB\rfx_base = {wrapper.BaseExpr}");
+                }
+                bodySb.AppendLine(@"run = CommandList\PB\RFXCutoutPrepass");
+                bodySb.AppendLine(@"if $\PB\rfx_cutout_ready == 1");
+                bodySb.AppendLine($"    run = {wrapper.CutoutCsName}");
+                bodySb.AppendLine(@"elif $\PB\rfx_cutout_ready == 0");
+                bodySb.AppendLine($"    run = {csSec.Name}");
+                bodySb.AppendLine("endif");
+                bodySb.AppendLine();
+                continue;
+            }
             string csBody;
             if (plan.LoweredHelperCommandLists.TryGetValue(csSec.Name, out var loweredCs))
             {
@@ -1107,6 +1248,111 @@ internal static class V4DrawEmitter
         return sb.ToString();
     }
 
+    private sealed record RfxBlendWrapperPlan(
+        string WrapperCmdListName,
+        string CutoutCsName,
+        string SanitizedBody,
+        string CutoutBody,
+        bool IsAuto,
+        string CountExpr,
+        string StartExpr,
+        string BaseExpr);
+
+    private static bool TryBuildRfxBlendWrapper(
+        string csName,
+        string sanitizedBody,
+        out RfxBlendWrapperPlan wrapper)
+    {
+        wrapper = null!;
+        if (string.IsNullOrWhiteSpace(sanitizedBody)
+            || !sanitizedBody.Contains("BLEND_FACTOR", StringComparison.OrdinalIgnoreCase)
+            || Regex.IsMatch(sanitizedBody, @"^\s*ps\s*=", RegexOptions.IgnoreCase | RegexOptions.Multiline))
+        {
+            return false;
+        }
+
+        var lines = sanitizedBody.Replace("\r\n", "\n").Split('\n');
+        var depth = 0;
+        var drawLineIdx = -1;
+        var drawArgs = string.Empty;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var code = lines[i].Split(';')[0].Trim();
+            if (code.StartsWith("if ", StringComparison.OrdinalIgnoreCase)
+                || code.Equals("if", StringComparison.OrdinalIgnoreCase))
+            {
+                depth++;
+                continue;
+            }
+            if (code.StartsWith("endif", StringComparison.OrdinalIgnoreCase))
+            {
+                if (depth > 0) depth--;
+                continue;
+            }
+            var m = Regex.Match(code, @"^drawindexed\s*=\s*(.+)$", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                if (depth > 0 || drawLineIdx >= 0)
+                {
+                    return false;
+                }
+                drawLineIdx = i;
+                drawArgs = m.Groups[1].Value.Trim();
+            }
+        }
+
+        if (drawLineIdx < 0 || string.IsNullOrWhiteSpace(drawArgs))
+        {
+            return false;
+        }
+
+        bool isAuto;
+        string countExpr = "0", startExpr = "0", baseExpr = "0";
+        if (drawArgs.Equals("auto", StringComparison.OrdinalIgnoreCase))
+        {
+            isAuto = true;
+        }
+        else
+        {
+            isAuto = false;
+            var parts = drawArgs.Split(',', StringSplitOptions.TrimEntries);
+            if (parts.Length is < 2 or > 3 || string.IsNullOrWhiteSpace(parts[0]) || string.IsNullOrWhiteSpace(parts[1]))
+            {
+                return false;
+            }
+            countExpr = parts[0];
+            startExpr = parts[1];
+            baseExpr = parts.Length == 3 && !string.IsNullOrWhiteSpace(parts[2]) ? parts[2] : "0";
+        }
+
+        var cutoutLines = new List<string>(lines.Length + 2);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var code = lines[i].Split(';')[0].Trim();
+            if (Regex.IsMatch(code, @"^(?:depth_func|depth_write_mask)\s*=", RegexOptions.IgnoreCase))
+            {
+                continue;
+            }
+            if (i == drawLineIdx)
+            {
+                cutoutLines.Add("depth_func = equal");
+                cutoutLines.Add("depth_write_mask = zero");
+            }
+            cutoutLines.Add(lines[i]);
+        }
+
+        wrapper = new RfxBlendWrapperPlan(
+            WrapperCmdListName: $"CommandList_V4_RfxBlend_{csName}",
+            CutoutCsName: $"{csName}_RfxCutout",
+            SanitizedBody: sanitizedBody,
+            CutoutBody: string.Join(Environment.NewLine, cutoutLines),
+            IsAuto: isAuto,
+            CountExpr: countExpr,
+            StartExpr: startExpr,
+            BaseExpr: baseExpr);
+        return true;
+    }
+
     private static IReadOnlyList<LoweredDrawOp> BindOps(
         IReadOnlyList<LoweredDrawOp> ops,
         IReadOnlyDictionary<string, string>? ibRenameMap,
@@ -1117,7 +1363,8 @@ internal static class V4DrawEmitter
         bool isConditionalGeom,
         bool trackCurrentIb = false,
         bool trackCurrentVb1 = false,
-        IReadOnlyDictionary<int, MaterializedBorrowedAssets>? borrowedByIndex = null)
+        IReadOnlyDictionary<int, MaterializedBorrowedAssets>? borrowedByIndex = null,
+        IReadOnlyDictionary<string, string>? runTargetRenameMap = null)
     {
         var result = new List<LoweredDrawOp>(ops.Count);
         foreach (var op in ops)
@@ -1160,7 +1407,7 @@ internal static class V4DrawEmitter
                     var prep = bind.TargetSlot.Equals("ib", StringComparison.OrdinalIgnoreCase) && isConditionalGeom && conditionalPrependedOps is not null
                         ? conditionalPrependedOps
                         : (bind.PrependedOps is not null
-                            ? BindOps(bind.PrependedOps, ibRenameMap, vbRenameMap, singleIbDrawRemap, conditionalPrependedOps, matCapResources, isConditionalGeom, trackCurrentIb, trackCurrentVb1)
+                            ? BindOps(bind.PrependedOps, ibRenameMap, vbRenameMap, singleIbDrawRemap, conditionalPrependedOps, matCapResources, isConditionalGeom, trackCurrentIb, trackCurrentVb1, borrowedByIndex, runTargetRenameMap)
                             : null);
                     result.Add(bind with { ResourceRef = mapped, PrependedOps = prep });
                     if (bind.TrackAsCurrent
@@ -1209,12 +1456,17 @@ internal static class V4DrawEmitter
                     result.Add(a with { ValueExpr = NormalizeZzmiRhs(a.ValueExpr) });
                     break;
 
+                case RunOp ro when runTargetRenameMap is not null
+                                   && runTargetRenameMap.TryGetValue(ro.TargetSection, out var mappedTarget):
+                    result.Add(ro with { TargetSection = mappedTarget });
+                    break;
+
                 case IfChainOp ic:
                     var branches = ic.Branches
                         .Select(b => b with
                         {
                             ConditionRaw = b.ConditionRaw is not null ? NormalizeZzmiRhs(b.ConditionRaw) : null,
-                            Body = BindOps(b.Body, ibRenameMap, vbRenameMap, singleIbDrawRemap, conditionalPrependedOps, matCapResources, isConditionalGeom, trackCurrentIb, trackCurrentVb1, borrowedByIndex)
+                            Body = BindOps(b.Body, ibRenameMap, vbRenameMap, singleIbDrawRemap, conditionalPrependedOps, matCapResources, isConditionalGeom, trackCurrentIb, trackCurrentVb1, borrowedByIndex, runTargetRenameMap)
                         })
                         .ToList();
                     result.Add(new IfChainOp(branches));

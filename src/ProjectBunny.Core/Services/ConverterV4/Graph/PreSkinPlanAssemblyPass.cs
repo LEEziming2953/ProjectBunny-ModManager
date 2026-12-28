@@ -24,7 +24,7 @@ internal static class PreSkinPlanAssemblyPass
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex RunDirectiveRegex = new(
-        @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)",
+        @"^[ \t]*(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^;\r\n]+)",
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex VarTokenRegex = new(
@@ -418,11 +418,15 @@ internal static class PreSkinPlanAssemblyPass
                 var distinctTcs = tcMatches.Select(m => m.Groups[1].Value.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 if (distinctTcs.Count > 1)
                 {
+                    var missingTcs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     for (var ti = 0; ti < distinctTcs.Count; ti++)
                     {
                         var origTc = distinctTcs[ti];
-                        if (!meg.Resources.TryGetValue(origTc, out var tcNode) || string.IsNullOrEmpty(tcNode.ResolvedVfsPath))
+                        if (!meg.Resources.TryGetValue(origTc, out var tcNode)
+                            || string.IsNullOrEmpty(tcNode.ResolvedVfsPath)
+                            || !meg.Vfs.HasBytes(tcNode.ResolvedVfsPath))
                         {
+                            missingTcs.Add(origTc);
                             continue;
                         }
                         var rawStride = tcNode.Properties.TryGetValue("stride", out var tsStr) && int.TryParse(tsStr, out var ts) && ts > 0 ? ts : 20;
@@ -435,6 +439,20 @@ internal static class PreSkinPlanAssemblyPass
 
                     if (tcRename.Count > 0)
                     {
+                        var fallbackTcName = tcVariants[0].OutputResName;
+                        if (missingTcs.Count > 0)
+                        {
+                            foreach (var missingTc in missingTcs)
+                            {
+                                plan.VerificationDiagnostics.Add(new Emit.V4DiagnosticEntry(
+                                    "V4_MISSING_VARIANT_TEXCOORD",
+                                    Emit.V4DiagnosticSeverity.Warning,
+                                    "PreSkinPlanAssemblyPass",
+                                    part.PartId,
+                                    $"变体 Texcoord 资源 {missingTc} 对应的 .buf 文件在源包中缺失，已自动回退到 {fallbackTcName} 以避免悬空引用。"));
+                            }
+                        }
+
                         var tcBlockLines = new List<string>();
                         foreach (var line in vg.TexcoordSectionBody.Split(['\r', '\n']))
                         {
@@ -451,6 +469,10 @@ internal static class PreSkinPlanAssemblyPass
                             foreach (var (oldTc, newTc) in tcRename)
                             {
                                 rewritten = Regex.Replace(rewritten, $@"\b{Regex.Escape(oldTc)}\b", newTc, RegexOptions.IgnoreCase);
+                            }
+                            foreach (var missingTc in missingTcs)
+                            {
+                                rewritten = Regex.Replace(rewritten, $@"\b{Regex.Escape(missingTc)}\b", fallbackTcName, RegexOptions.IgnoreCase);
                             }
                             tcBlockLines.Add(rewritten.TrimEnd());
                         }

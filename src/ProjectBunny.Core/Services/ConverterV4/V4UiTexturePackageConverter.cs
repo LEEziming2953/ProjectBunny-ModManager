@@ -129,8 +129,10 @@ internal static class V4UiTexturePackageConverter
             }
         }
 
-        // 4. Build DX11 3D character hash -> DX12 IB hash lookup for character-presence UI sensors.
+        // 4. Build DX11 3D character hash -> DX12 IB hash lookup for character-presence UI sensors
+        //    and known 3D character texture hashes to prevent misclassifying 3D skin/makeup/part-skip mods as UI packs.
         var dx11CharHashToDx12Ib = BuildDx11CharacterHashLookup(profiles);
+        var known3dCharTextureHashes = BuildKnown3dCharacterTextureHashSet(profiles);
 
         // 5. Inspect & normalize [TextureOverride*] sections.
         var rawTexOverrides = new List<(string SourceIni, IniSectionNode Section, string Hash, bool HasTextureSwap, bool WasRemapped3dProbe)>();
@@ -149,11 +151,22 @@ internal static class V4UiTexturePackageConverter
                     continue;
                 }
 
+                // Disqualify 3D character part-skip mods (handling = skip on a 3D character IB/VB hash)
+                // and 3D character texture/face-makeup mods (this = on a known 3D character texture hash).
+                if (ContainsHandlingDirective(cleanedStmts) && dx11CharHashToDx12Ib.ContainsKey(hashVal))
+                {
+                    return false;
+                }
+                if (hasTexSwap && known3dCharTextureHashes.Contains(hashVal))
+                {
+                    return false;
+                }
+
                 var wasRemapped3dProbe = false;
                 if (!hasTexSwap && dx11CharHashToDx12Ib.TryGetValue(hashVal, out var mapped3d))
                 {
                     hashVal = mapped3d.Dx12IbHash.ToLowerInvariant();
-                    cleanedStmts = ReplaceTopLevelHash(cleanedStmts, hashVal);
+                    cleanedStmts = ReplaceTopLevelHash(cleanedStmts, hashVal, ensureAllowDuplicateHash: true);
                     wasRemapped3dProbe = true;
                 }
 
@@ -406,6 +419,7 @@ internal static class V4UiTexturePackageConverter
         CollectReferencedResources(presentStatements, referencedResourceNames);
 
         var referencedFiles = new Dictionary<string, (string VfsKey, string PackageRelativeWinPath)>(StringComparer.OrdinalIgnoreCase);
+        var missingResourceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var usedPackageRelPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var commonVfsRoot = ComputeCommonVfsRootFolder(referencedResourceNames, meg);
 
@@ -413,14 +427,16 @@ internal static class V4UiTexturePackageConverter
         {
             if (!meg.Resources.TryGetValue(resName, out var resNode))
             {
-                blockingReasons.Add($"UI 贴图包引用了未定义的资源段 [{resName}]。");
+                missingResourceNames.Add(resName);
+                warnings.Add($"已跳过未定义的 UI 资源引用 [{resName}]。");
                 continue;
             }
 
             if (string.IsNullOrWhiteSpace(resNode.ResolvedVfsPath) || !meg.Vfs.HasBytes(resNode.ResolvedVfsPath))
             {
                 var rawFn = resNode.Properties.GetValueOrDefault("filename") ?? resName;
-                blockingReasons.Add($"找不到资源 [{resName}] 引用的贴图文件：{rawFn}");
+                missingResourceNames.Add(resName);
+                warnings.Add($"已跳过缺失贴图文件的 UI 资源 [{resName}]：{rawFn}");
                 continue;
             }
 
@@ -447,6 +463,46 @@ internal static class V4UiTexturePackageConverter
 
             usedPackageRelPaths[pkgRelWin] = vfsKey;
             referencedFiles[resName] = (vfsKey, pkgRelWin);
+        }
+
+        if (missingResourceNames.Count > 0)
+        {
+            var droppedCallables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (var i = survivingCommandLists.Count - 1; i >= 0; i--)
+            {
+                var pruned = PruneMissingResourceReferences(survivingCommandLists[i].Statements, missingResourceNames, droppedCallables);
+                if (pruned.Count == 0)
+                {
+                    droppedCallables.Add(survivingCommandLists[i].Name);
+                    survivingCommandLists.RemoveAt(i);
+                }
+                else
+                {
+                    survivingCommandLists[i] = survivingCommandLists[i] with { Statements = pruned };
+                }
+            }
+
+            for (var i = normalizedTexOverrideSections.Count - 1; i >= 0; i--)
+            {
+                var pruned = PruneMissingResourceReferences(normalizedTexOverrideSections[i].Statements, missingResourceNames, droppedCallables);
+                var hasEffectiveBody = pruned.Any(st => st is not IniAssignmentStmt a
+                    || (!a.LeftTarget.Equals("hash", StringComparison.OrdinalIgnoreCase)
+                        && !a.LeftTarget.Equals("match_priority", StringComparison.OrdinalIgnoreCase)
+                        && !a.LeftTarget.Equals("allow_duplicate_hash", StringComparison.OrdinalIgnoreCase)));
+                if (!hasEffectiveBody)
+                {
+                    normalizedTexOverrideSections.RemoveAt(i);
+                }
+                else
+                {
+                    normalizedTexOverrideSections[i] = normalizedTexOverrideSections[i] with { Statements = pruned };
+                }
+            }
+        }
+
+        if (referencedFiles.Count == 0)
+        {
+            blockingReasons.Add("UI 贴图包中所有引用的贴图文件均缺失。");
         }
 
         // 10. Assemble final ordered AST sections & ensure all referenced $variables are declared in [Constants].
@@ -785,7 +841,6 @@ internal static class V4UiTexturePackageConverter
                         || key.Equals("match_vertex_count", StringComparison.OrdinalIgnoreCase)
                         || key.Equals("override_vertex_count", StringComparison.OrdinalIgnoreCase)
                         || key.Equals("override_byte_stride", StringComparison.OrdinalIgnoreCase)
-                        || key.Equals("handling", StringComparison.OrdinalIgnoreCase)
                         || key.Contains(@"\ZZMI\", StringComparison.OrdinalIgnoreCase)
                         || key.StartsWith("vs-", StringComparison.OrdinalIgnoreCase)
                         || key.StartsWith("cs-", StringComparison.OrdinalIgnoreCase))
@@ -844,6 +899,7 @@ internal static class V4UiTexturePackageConverter
 
                 case IniRunStmt run:
                     if (run.TargetSection.Contains(@"help.ini\", StringComparison.OrdinalIgnoreCase)
+                        || run.TargetSection.Equals("CommandListSkinTexture", StringComparison.OrdinalIgnoreCase)
                         || prunedHelpCallables.Contains(run.TargetSection))
                     {
                         continue;
@@ -946,14 +1002,24 @@ internal static class V4UiTexturePackageConverter
         return null;
     }
 
-    private static List<IniStmtNode> ReplaceTopLevelHash(IReadOnlyList<IniStmtNode> stmts, string newHash)
+    private static List<IniStmtNode> ReplaceTopLevelHash(
+        IReadOnlyList<IniStmtNode> stmts,
+        string newHash,
+        bool ensureAllowDuplicateHash = false)
     {
-        var outList = new List<IniStmtNode>(stmts.Count);
+        var outList = new List<IniStmtNode>(stmts.Count + 1);
+        var hasAllowDup = stmts.Any(s =>
+            s is IniAssignmentStmt a && a.LeftTarget.Equals("allow_duplicate_hash", StringComparison.OrdinalIgnoreCase));
         foreach (var st in stmts)
         {
             if (st is IniAssignmentStmt a && a.LeftTarget.Equals("hash", StringComparison.OrdinalIgnoreCase))
             {
                 outList.Add(a with { RightRawValue = newHash, CleanTargetExpr = newHash });
+                if (ensureAllowDuplicateHash && !hasAllowDup)
+                {
+                    outList.Add(new IniAssignmentStmt(a.LineNumber, IniStmtPhase.Normal, "allow_duplicate_hash", "true", CleanTargetExpr: "true"));
+                    hasAllowDup = true;
+                }
             }
             else
             {
@@ -961,6 +1027,92 @@ internal static class V4UiTexturePackageConverter
             }
         }
         return outList;
+    }
+
+    private static List<IniStmtNode> PruneMissingResourceReferences(
+        IReadOnlyList<IniStmtNode> stmts,
+        HashSet<string> missingResources,
+        HashSet<string> droppedCallables)
+    {
+        var result = new List<IniStmtNode>(stmts.Count);
+        foreach (var st in stmts)
+        {
+            switch (st)
+            {
+                case IniAssignmentStmt a:
+                {
+                    var targetRes = StripRefModifier(a.CleanTargetExpr ?? a.RightRawValue);
+                    if (!string.IsNullOrEmpty(targetRes) && missingResources.Contains(targetRes))
+                    {
+                        continue;
+                    }
+                    result.Add(a);
+                    break;
+                }
+                case IniRunStmt r when droppedCallables.Contains(r.TargetSection.Trim()):
+                    continue;
+                case IniIfChainStmt ic:
+                {
+                    var branches = new List<IniIfBranch>(ic.Branches.Count);
+                    foreach (var br in ic.Branches)
+                    {
+                        var sub = PruneMissingResourceReferences(br.Body, missingResources, droppedCallables);
+                        if (sub.Count > 0)
+                        {
+                            branches.Add(br with { Body = sub });
+                        }
+                    }
+                    if (branches.Count > 0)
+                    {
+                        result.Add(ic with { Branches = branches });
+                    }
+                    break;
+                }
+                default:
+                    result.Add(st);
+                    break;
+            }
+        }
+        return result;
+    }
+
+    private static bool ContainsHandlingDirective(IReadOnlyList<IniStmtNode> stmts)
+    {
+        foreach (var st in stmts)
+        {
+            if (st is IniAssignmentStmt a && a.LeftTarget.Trim().Equals("handling", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            if (st is IniIfChainStmt ic && ic.Branches.Any(b => ContainsHandlingDirective(b.Body)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static HashSet<string> BuildKnown3dCharacterTextureHashSet(IReadOnlyList<CharacterProfile> profiles)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in profiles)
+        {
+            foreach (var skin in p.Skins)
+            {
+                foreach (var part in skin.Parts)
+                {
+                    if (part.KnownDx11TextureHashes is null) continue;
+                    foreach (var hashes in part.KnownDx11TextureHashes.Values)
+                    {
+                        foreach (var h in hashes)
+                        {
+                            if (!string.IsNullOrWhiteSpace(h)) set.Add(h.Trim());
+                        }
+                    }
+                }
+            }
+        }
+        return set;
     }
 
     private static bool IsPureUnconditionalThisSection(IReadOnlyList<IniStmtNode> stmts)

@@ -43,7 +43,7 @@ internal static class V4SemanticAnalyzer
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex RunLineExpandRegex = new(
-        @"^[ \t]*run[ \t]*=[ \t]*([^\s;]+)[ \t]*(?:;.*)?\r?$",
+        @"^[ \t]*run[ \t]*=[ \t]*([^;\r\n]+?)[ \t]*(?:;.*)?\r?$",
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static V4SemanticAnalysisResult Analyze(

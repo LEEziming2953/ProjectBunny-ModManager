@@ -64,6 +64,26 @@
 | **KB-053** | 跨部件 `copy vb0` 借用且同时启用 RabbitFX 的角色（如星见雅）补齐 PreSkin 后上身胸口依然撕裂爆模 | `BorrowedSo0ScopeOp` 借用子段继续走 `CommandList\PB\RFXDraw`（`scope = caller` 的 `RFXCutoutDepth/Color`），`d3d12.dll` 不捕获父段中段重绑的 `vb0 = Resource_*_SkinnedOut`，导致借用索引错读宿主顶点 | 已根治 | `daisymeow_miyabi_elegant_gown_-_simple_toggle_bc85d.zip` |
 | **KB-054** | 大世界水晶高跟鞋/半透明薄纱配件边缘出现严重纵向 TAA/DLSS 拖影虚影 | 3D caller-PSO `[CustomShader*]` 裸写 `blend = ADD BLEND_FACTOR INV_BLEND_FACTOR` 广播到全部 MRT（含延迟管线 `o1/o2/o3` 法线/材质/运动矢量），且从 RabbitFX 宿主调用时被误路由进 `CommandList\PB\RFXDraw` 覆盖自身混合状态 | 已根治 | `daisymeow_astra_wedding_dress_simple_toggle.zip`（`CustomShaderHeels`/`CustomShaderBra`） |
 | **KB-055** | LLMenuEXT 身材调整滑块（`RESIZE SLIDERS`）拖动无任何效果 | `PrecompileCallerBoundCopyBackMorphShaders` 仅预编译 `LLMEXT_RESIZE_SKIN.hlsl` 未接通输出：`cs-u5 = copy` 无 UAV 权限、`t52..t54` 未升为 `StructuredBuffer`、`CustomShader_Body/Part4_Skin` 仍读静态原文件且 `ByteAddressBuffer` 与 `R32_FLOAT` `RWBuffer` 不兼容 | 已根治 | `[LL] Remielle Ultimate Alpha - LEWDHAND Ver.zip` |
+| **KB-056** | DaisyMeow 等 `Simple Toggle` 免费精简版在 DX11 (ZZMI) 正常显示黑丝/上衣/配饰，转 DX12 后消失 | 源包删掉了 `[Constants]` 声明与 `[KeySwap*]` 但保留 `if $swapkeyN == 1`；DX11 ZZMI 对未声明变量 `if` 解析失败直接丢弃该行令块内 `drawindexed` 无条件执行，而 V4 将未声明变量合成 `global $swapkeyN = 0` 反而把这些部位恒定隐藏 | 已根治 | `daisymeow_yixuan_divine_bird_-_simple_toggle_61b8a.zip`（仪玄黑丝）、耀嘉音 `606260` |
+| **KB-057** | 角色武器/棺材、腰饰、眼镜等原版可切换隐藏部件进游戏后永久消失 | 带 `match_first_index` 的条件隐藏段（`if $W == 1 / handling = skip`）在 `V4SemanticAnalyzer` 误入 `ibDraws` 并被判为 `SkipOnlyRangeDraw`，`DrawLoweringPass`（`Draw3D`）剥离 `handling` 且 `V4DrawEmitter` 硬编码输出无条件 `handling = skip` | 已根治 | `Roxy -yyzj-.7z`（洛克茜 `W1..W5` 棺材 / `yaobu` / `yanjing`） |
+| **KB-058** | LLMenu 系列套装预设键、随机换装键、一键重置与槽位存取键（含对应 2D 菜单按钮）全部失效，但发色与单件键正常 | `Dx11ModFrontend.CollectUnsupportedPresentCommandLists` 只要 `CommandList*` 含 `ShaderFixes\help.ini` 弹窗提示便整段连坐剥离，并级联误删调用它的换装 `CommandList*` 与 17 个 `[Key*]` | 已根治 | `[LL] Remielle Ultimate Alpha - LEWDHAND Ver.zip`（17 个 `[Key*]` + 51 个 `CommandList*`） |
+| **KB-059** | 角色 2D UI 主题贴图包被错转为 3D 皮肤 Mod，2D UI 图错贴到角色头发上且所有 UI 替换丢失 | UI 包内含隐藏原版 UI 元素的 `handling = skip` 段，`V4UiTexturePackageConverter` 一刀切拒绝 `handling` 致回落 3D 管线，并将 `run = CommandListSkinTexture` 探针后的 2D UI 贴图误挂为 3D 头发贴图 | 已根治 | `Jane.zip`（简 2D UI 主题包） |
+| **KB-060** | V4 转换成功但导入失败，报「安装包缺少 `port_v2.ini` 引用的文件或目录：`PortMeshes\*.assets`」 | 源 Mod 网格缓冲使用混淆扩展名 `.assets`，`V4AssetPackager` 正常打入 ZIP，但 `Dx12ModService.AllowedAssetExtensions` 白名单未收录 `.assets` 导致导入预检将其滤除 | 已根治 | `可爱毛衣.7z`（照 `Zhao-Lunette By ShaoJiang`） |
+| **KB-061** | 切换角色后角色界面画面冻结、大世界 3D 画面黑屏仅剩 2D UI | 角色挂件小屏幕（如千夏拓麻歌子 `Part8`，`7070e9fb`）复用引擎标准 4 顶点 6 索引单位 Quad IB（`firstIndex=0, indexCount=6`），纯贴图/隐藏段对其发射 `handling = skip` 误杀全游戏全屏后处理与大世界合成 Pass | 已根治 | `qianxia.zip`（千夏 `SunnaScreen` / `Part8`） |
+| **KB-062** | 铃默认皮肤 Mod 下半身整截消失、头发一半原版一半新发，或左耳环残留未隐藏 | `profiles/belle.json` 默认皮肤将 `Hair`（`36513718`, 35 骨骼）与 `Legs`（`91dbea7b`, 27 骨骼）的 DX11/DX12 哈希串号混叠，且缺 `Earrings`（`67f7fd9d`）与 `FaceShadow`（`311d98bd`）部位指纹 | 已根治 | `kagamine_rin_belle_a2ddf.zip`、`levi_belle_sensualbunny.zip` |
+| **KB-063** | 角色头以下身体/服饰全部消失（转换包无 `PortMeshes/`、全段退化为无条件 `handling = skip`） | 源 INI 的 `CommandList` 段名含空格（如 `CommandList_IB_Yi Xuan_C1_身体_Component1`），`NamespaceResolver` 扁平化与 `HasTransitiveDrawCall` / `RunLineExpandRegex` / `PortIniValidator` 的 `[^\s;]+` 正则在空格处截断，导致 `V4SemanticAnalyzer` 误判 IB 段无绘制并转为 `IsNullIb` | 已根治 | `Yi Xuan_C1-yyzj-V2.rar`（仪玄 `墨形影踪`） |
+| **KB-064** | 双皮肤共享同网格（如爱芮原皮+不和谐音机器人）的 `LightMap` 漏绑导致胸口/腰腹/大腿残留原版灰暗脏斑 | `aria.json` 两套皮肤 `Form2Body` 缺 `ps-t5` DX11 哈希，且 `Dx11ProfileMatcher` 未跨同角色同 `Dx12IbHash` 兄弟皮肤池化严格条件 `this =` 覆写、并在多条件体时直接 `continue` 丢弃 | 已根治 | `Aria_Robot皮肤上有黑圈.zip`（爱芮 `默认皮肤` + `不和谐音` 形态 2） |
+| **KB-065** | 源 INI 删减子网格后残留起点越界死 `drawindexed`（`start >= ibCount`），V4 报 `IR_DRAWINDEXED_OUT_OF_BOUNDS` 硬阻断 | `DrawLoweringPass` 未剪枝单 IB 起点即越界的死绘制（DX11 硬件静默忽略），且 `IrVerificationPass` 清空上游告警 | 已根治 | `某樱-伯尼丝.zip`（柏妮思 `Burnice Cowgirl v1.0`） |
+| **KB-066** | 多变体 `Texcoord` 源包缺失个别 `.buf` 文件，转换报未定义资源 `Resource_*Texcoord*` 阻断 | `PreSkinPlanAssemblyPass` 跳过缺失 `.buf` 变体未加入 `tcRename`，但文本重写 `TexcoordBlock` 时原样残留悬空 `vb1` 引用 | 已根治 | `某樱-星见雅.zip`（`MiyabiHairMod.ini` 缺 `.buf`） |
+| **KB-067** | 混合 `[Present]` 块泄漏 Compute Shader 报 `DX12 Present 不支持 Compute Dispatch`，以及 `$\KatFXMatcap\*` / `$\CustomPhysicsLib\*` 未解析变量阻断 | `PresentAndControlFlowPass` 未将带非 `null` `cs =` 的 `CustomShader` 纳入 compute 集合且未递归拆分混合 `if` 块（并需排除 2D 菜单 `cs = null`）；`ExternalLibraryAdapter` 未登记上述插件与多级反斜杠路径 | 已根治 | `艾尔妲_(韩).zip`（`Eldreda Formal Dress`） |
+| **KB-068** | 含中文资产文件名的 `.zip` 预检命中网格但转换报未生成 PreSkin / 替换 IB（`isV3PreSkin: false`） | 中文 Windows 打包的 `.zip` 采用 GBK (CP936) 且未置 `0x800` UTF-8 标志，.NET 8 `ZipFile.OpenRead` 默认 UTF-8 解码成 `\uFFFD` 致全部 `.buf`/`.ib` 无法解析 | 已根治 | `某樱-叶瞬光.zip`（叶瞬光 `镇海旗袍 v1.1`） |
+| **KB-069** | 多 INI 组合包切换独立发型刘海后，额头仍残留原版齐刘海阴影（`FaceShadow` 未隐藏） | `V4DrawEmitter` 逐条发射 `IsSkipOnly` 隐藏段并按 `drawHash:firstIndex:indexCount` 去重，静默丢弃了第二个子 INI 对同一部位的条件 `handling = skip`；且 `Dx11ProfileMatcher` 未对 `IsSkipOnly` 回退匹配 `KnownDx11VbHashes` | 已根治 | `某樱-星见雅.zip`（`Miyabi.ini` + `MiyabiHairMod.ini`） |
+| **KB-070** | 2D 调色盘菜单拖动滑块后服装/头发/武器全部变黑或无反应 | ① 延迟移入 `[CommandList_PreSkin_*]` 的 Compute 烘焙早于 3D Draw 运行，缺少子 INI `$*_active = 1` 置位；② `V4DrawEmitter` 未对省略 `cs-t120 = IniParams` 的烘焙段在 `dispatch` 前补齐；③ `V4AssetPackager` 将 `[Present]` 2D Compute 烘焙以裸 `.hlsl` 打包未预编译零售签名 SM6 `.cso` | 已根治 | `艾尔妲_(韩).zip`（服装/头发/武器调色盘） |
+| **KB-071** | 纯贴图范围覆写段调用含条件 `drawindexed` 的辅助段（如 `FxBodyRedraw`）时，V4 误判已有主绘制并触发 `v3-skip-missing-draw`；`[Present]` 非混合 `if` 块未中和外部插件变量 | `GeometryMergePass` 仅用 `hasTransitiveDraw` 排除 `PureTextureRangeDraw`，`DrawLoweringPass` 也仅用传递检查跳过补发主 `drawindexed`；`PresentAndControlFlowPass.FilterPresentStmt` 未对非混合 `if` 条件与赋值右值调用 `NeutralizeStrippedExternalVarsInExpression` | 已根治 | `8d25fb`（艾尔妲 `Formal Dress Ver 1.42 4K`） |
+| **KB-072** | 丝袜上叠加纹身/祥云半透明层出现肉色矩形底边或整条腿实心发红（未按透明遮罩镂空） | 宿主段挂载了 RabbitFX `FXMap` 镂空遮罩，同时用 `BLEND_FACTOR` `[CustomShader*]` 绘制外偏半透明纹身片面；因 KB-054 对 `CustomShader*` 禁用 `RFXDraw` 路由以保留混合状态，导致跳过 `RFXCutoutDepth` 深度预通、透明底像素未被裁掉 | 已根治 | `某樱-叶瞬光.zip`（叶瞬光 `镇海旗袍 v1.1` 常态/大招丝袜纹身） |
+| **KB-073** | 跨部件 `so0` 静态合并角色进游戏后整条腿/半透明衣片完全消失（鞋子悬空） | `GeometryMergePass.TryPlanCrossPartSo0Merge` 仅扫描宿主段内直接 `IniDrawStmt` 并重建压缩 `MergedIndex`，未处理 `IniRunStmt` 调用的 `[CustomShader*]` 内 `drawindexed`（如 92352 索引腿部），导致辅助段绘制起点越界失效 | 已根治 | `26820c`（星见雅 `111Miyabi_v1.0.rar`） |
+| **KB-074** | 角色脸部被黑/灰/紫杂乱贴图（如雨伞/武器贴图）覆盖错乱，而眼睛与头发正常 | 源 INI 连续堆叠多个 `CommandListSkinTexture` 触发段（`FaceIB` + 未登记伞 IB `S1/S2/S3IB`），紧随其后的未登记 `this = ResourceS` 被位置回退误挂到 `Face` 覆写脸部漫反射；且 `vivian-banshee.json` 缺旧版脸部漫反射哈希 `7b262ab6`/`66b5da8e` | 已根治 | `bc0a03`（`薇薇安-吸血鬼-发光1.rar`）、`1615c2`（`某樱-薇薇安.zip`） |
+| **KB-075** | 知更鸟武器 Mod 转换时被跳过（`TextureOverrideRobinWeaponA(8341f01e)` 未命中），进游戏仍显示原版武器 | `profiles/robin.json` 默认皮肤已收录 `手杖`（`5a206ef9`，10758 索引）但 `knownDx11Hashes` / `knownDx11VbHashes` 为 `null` | 已根治 | `f5793f`（知更鸟 `Robin - Santa Girl`） |
 
 ---
 
@@ -1021,6 +1041,299 @@
 
 ---
 
+### KB-056：未声明只读 `$var` 的单分支 `if` 守卫在 DX11 (ZZMI) 无条件执行，V4 合成 `= 0` 致黑丝/配饰消失
+
+- **实机症状**：
+  - `daisymeow_yixuan_divine_bird_-_simple_toggle_61b8a.zip`（仪玄）在 DX11 (ZZMI) 下连体黑丝（`stockings`）等部位正常显示，转 DX12 后黑丝完全消失。
+- **根本原因**：
+  1. 作者制作 `Simple Toggle` 免费精简版时，直接从源 INI 的 `[Constants]` 与 `[KeySwap*]` 中删掉了 `$swapkey1/3/7/10/11/12`，但 `[CommandList_IB_Yixuan_身体_Component1]` 中仍保留了 `if $swapkey12 == 1 ... drawindexed = 46962,575409,0 ... endif`。
+  2. 在 DX11 3DMigoto / ZZMI 下，遇到引用未声明变量的 `if $swapkey12 == 1` 时，表达式解析失败并直接丢弃该 `if` 行（不压入流程控制栈），导致块内 `drawindexed` **落到外层无条件执行**（黑丝常驻显示，只是不可切换）。
+  3. Converter V4 原 `EnsurePbActiveAndDeclaredGlobals` 无差别把所有未声明全局 `$var` 合成 `global $var = 0`，反而使 `if $swapkey12 == 1` 变成合法且恒为 `false` 的死分支，导致黑丝被隐藏。
+- **通用修复方案**：
+  - `PresentAndControlFlowPass.UnboxUndeclaredReadOnlyIfGuards`：在 `EnsurePbActiveAndDeclaredGlobals` 之前，识别所有**既未在 `[Constants]` 声明、也从未在任何 `[Key*]` 或赋值语句中被写入**的全局 `$var`，将其所在的单分支 `if` 守卫（无 `elif`/`else`）直接剥离并展开块内语句为无条件执行（忠实还原 DX11 ZZMI 语义），不再合成 `global $var = 0`；被 `[Key*]` 或赋值写入过的漏声明变量（如 `$orphan_color`）仍继续合成 `= 0`。
+  - 回归单测：`V4Phase3DrawLoweringAndControlFlowTests.PresentAndControlFlowPass_UnboxesUndeclaredReadOnlyIfGuards_PreservingDx11SimpleToggleMeshes`。
+- **适用边界**：所有作者删掉 `[Constants]`/`[Key*]` 但保留 `if $var == 1` 块的免费精简版 Mod（如 DaisyMeow `Simple Toggle` 系列）。
+
+---
+
+### KB-057：带 `match_first_index` 的条件隐藏段被判为 `SkipOnlyRangeDraw` 致无条件 `handling = skip`（棺材/配饰永久消失）
+
+- **实机症状**：
+  - `Roxy -yyzj-.7z`（洛克茜）转 DX12 后，身后的棺材（武器 `W1..W5`，原按 `/` 切换 `$W`）、腰饰（`yaobu`/`yaobu2`，按 `8` 切换 `$Y`）与眼镜（`yanjing`/`yanjing2`，按 `$swapkey13` 切换）全部默认永久消失。
+- **根本原因**：
+  1. 与 **KB-022**（不带 `match_first_index` 的 `PureTex` `IsSkipOnly` 段）不同，这类条件隐藏段带有 `match_first_index = 0`（或具体子段偏移），在 `V4SemanticAnalyzer` 因 `hasFirst == true` 被归入 `ibDraws` 而非 `skipOnlyOverrides`。
+  2. `GeometryMergePass` 用 `ContainsHandlingSkip(stmts)` 递归匹配任意层级的 `handling = skip`，将其统一归类为 `CompiledDrawKind.SkipOnlyRangeDraw`（未区分顶层无条件与 `if` 条件分支）。
+  3. `DrawLoweringPass` 按 `Draw3D` 模式的 `HeaderDropKeyRegex` 丢弃了 `handling`，而 `V4DrawEmitter` 对 `SkipOnlyRangeDraw` 硬编码输出无条件 `handling = skip`，丢弃全部 `if` 守卫。
+- **通用修复方案**：
+  - `DrawLoweringPass`：对 `CompiledDrawKind.SkipOnlyRangeDraw` 且无顶层 `handling = skip`、含 `IniIfChainStmt` 的段，改用 `DrawLoweringMode.PureTexture` 降低 `effStmts` 以完整保留 `if ... / handling = skip / endif` 控制流与变量改写。
+  - `V4DrawEmitter`：发射 `SkipOnlyRangeDraw` 时，若 `dp.Operations` 含降低后的 `handling = skip` 指令，输出 `$pb_active = 1`、active flags 与 `LoweredDrawOpPrinter.PrintOps(dp.Operations)`，不再硬编码无条件 `handling = skip`；无条件 `SkipOnlyRangeDraw` 与 `ReplacedPreSkinEmptySubpartSkip` 保持原逻辑不变。
+  - 回归单测：`ConverterV4GraphCompilerTests.V4Converter_PreservesConditionalGuard_OnRangeSkipOnlyTextureOverride`。
+- **适用边界**：所有带 `match_first_index` / `match_index_count` 且通过 `if $var == ... / handling = skip`（或条件 `ib = null`）控制原版部件显隐切换的 DX11 Mod。
+
+---
+
+### KB-058：含 `ShaderFixes\help.ini` 提示的换装/随机/存取 `CommandList` 被整段连坐剥离，导致大批 `[Key*]` 与 2D 菜单按钮失效
+
+- **实机症状**：
+  - `[LL] Remielle Ultimate Alpha - LEWDHAND Ver.zip`（蕾米埃尔）头发颜色（`0`）与部分单件快捷键正常，但套装预设切换（`Alt+,` / `Alt+.`）、随机换装（`Delete/Home/PgUp/PgDn/Ins/End`）、一键重置（`Backspace`）、槽位存取（`Shift/Ctrl+方向键`）共 17 个热键全部失效，2D 菜单对应按钮点按无反应。
+- **根本原因**：
+  1. 原 Mod 在 `CommandListLLMenuApplyOutfit`、`CommandListRandom0..5`、`CommandListResetAll`、`CommandListSaveA..P`、`CommandListLoadA..P` 的换装变量赋值末尾附带了 3 行可选的 `ShaderFixes\help.ini` 屏幕提示（`Notification` / `FormatText` / `notification_timeout`）。
+  2. `Dx11ModFrontend.CollectUnsupportedPresentCommandLists` 只要检测到 `CommandList*` 出现 `ShaderFixes\help.ini`，不区分是否为纯弹窗段便将整段加入 `strippedOut`，随后的级联循环也未检查段内是否存在实质性的变量赋值，把上游调用者（`CommandListCycleOutfitPrev/Next`、`CommandListSLSlot1..4*` 等共 51 个 `CommandList*`）一并剥离，最终导致 `V4DrawEmitter` 丢弃所有 17 个 `[Key*]` 且 2D 菜单按钮变成空壳。
+- **通用修复方案**：
+  - `Dx11ModFrontend.CollectUnsupportedPresentCommandLists`：新增 `HasSubstantiveBodyOutsideHelpIni` 与 `HasSubstantiveNonRunStatements`，含 `ShaderFixes\help.ini` 的 `CommandList*` 仅当剥离外部库行（及 `$creditinfo` 一次性标志）后不再有其他实质性语句时才整段剥离（纯版权弹窗 `CommandListCreditInfo` 仍干净移除；含换装赋值的 `CommandList*` 保留，由 `DrawLoweringPass` 逐行安全剥离 `help.ini` 提示行）；级联循环同样不再连坐含变量赋值的段。
+  - 回归单测：`ConverterV4GraphCompilerTests.V4Converter_PreservesKeyAndCommandList_WhenHelpIniNotificationCoexistsWithStateUpdates`。
+- **适用边界**：所有在换装预设、随机器、重置或槽位存取 `CommandList` 中混写 `ShaderFixes\help.ini` 提示通知的 LLMenu / 3DMigoto Mod。
+
+---
+
+### KB-059：含 2D UI `handling = skip` 段的 Tier-2 UI 主题包被拒并落入 3D 管线，导致 2D UI 图错贴到角色头发
+
+- **实机症状**：
+  - `Jane.zip`（简 2D UI 主题包）转换后在游戏里没有任何 UI 替换效果，反而把 2D UI 贴图（`05.dds`）直接糊在了简的 3D 头发上。
+- **根本原因**：
+  1. `Jane.zip` 为纯 2D UI 主题包，使用简的 3D IB 哈希 `3275b812` + `run = CommandListSkinTexture` 作为角色在场被动探针，并在 `main.ini` 中对 2 个非 3D 的 UI 元素哈希（`3a2610c0`、`ada6d12a`）写了 `if $isTextureActiveJane == 1 / handling = skip / endif`。
+  2. `V4UiTexturePackageConverter.Contains3dGeometryOrMultiSlotMaterialDirectives` 对任意 `handling` 赋值一刀切返回 `true` 拒绝该包，导致落入 3D 角色转换管线；3D 管线把 `Film.ini` 中紧随 `CommandListSkinTexture` 探针后的 2D UI 贴图 `05.dds` 误关联为 `Hair` 部位的 3D `Diffuse` 贴图，并丢弃了全部真实 UI 替换段。
+- **通用修复方案**：
+  - `V4UiTexturePackageConverter`：不再在预筛阶段一刀切拒绝 `handling`，改为在哈希查表阶段精准拦截——仅当 `handling` 命中 3D 角色 IB/VB 哈希（`dx11CharHashToDx12Ib`）或 `this =` 命中已知 3D 角色贴图哈希（`known3dCharTextureHashes`）时拒绝（防止误吞 3D 隐藏件/面妆包）；同时在 `SanitizeStatements` 剥离 DX11 专属 `run = CommandListSkinTexture`，并为重映射的 3D 角色探针自动补齐 `allow_duplicate_hash = true`。
+  - 回归单测：`V4UiTexturePackageConverterTests.Tier2DynamicUiPack_WithUiHandlingSkipAndSkinTextureProbe_IsClassifiedAsUiNot3dHair`。
+- **适用边界**：所有含条件隐藏 UI 元素（`handling = skip`）或 `CommandListSkinTexture` 角色在场探针的 Tier-2 动态 2D UI 主题包。
+
+---
+
+### KB-060：含混淆 `.assets` 缓冲扩展名的 Mod 转换成功但导入报「安装包缺少文件」
+
+- **实机症状**：
+  - `可爱毛衣.7z`（照 `Zhao-Lunette By ShaoJiang`）V4 转换成功且零错误，但导入安装时报错：`安装包缺少 port_v2.ini 引用的文件或目录：PortMeshes\de5321b3-6e58-454a-8129-3192702361e9.assets`。
+- **根本原因**：
+  1. 源 Mod 打包工具将顶点/索引缓冲文件命名为 UUID + `.assets` 扩展名，`V4AssetPackager.CopyAsset` 按原文件名正常写入 ZIP 的 `PortMeshes\` 目录。
+  2. `Dx12ModService.InspectPackage` 在解包校验阶段按 `AllowedAssetExtensions` 白名单过滤条目，因白名单未包含 `.assets` 将所有缓冲文件滤除，随后校验 `port_v2.ini` 的 `filename =` 引用时触发缺文件异常。
+- **通用修复方案**：
+  - `Dx12ModService.AllowedAssetExtensions`：补充 `.assets`、`.asset`、`.bytes`、`.res`、`.webp` 常见资产扩展名（继续严格拦截 `.exe`/`.dll`/`.ps1` 等可执行文件）。
+  - 回归单测：`Dx12ModServiceTests.InstallZip_AllowsObfuscatedAssetsExtension`。
+- **适用边界**：所有使用 `.assets` / `.asset` / `.bytes` / `.res` / `.webp` 等非 `.buf`/`.dds` 扩展名封装网格或贴图资源的 DX11/DX12 Mod 包。
+
+---
+
+### KB-061：切换千夏后角色界面画面冻结、大世界 3D 黑屏仅剩 2D UI
+
+- **实机症状**：
+  - `qianxia.zip`（千夏 `Sunna`）V4 零错误转换并安装后，在角色界面切到千夏时画面立刻冻结，进入大世界后整个 3D 场景黑屏，只剩 2D HUD/UI 可见。
+- **取证与排查过程**：
+  1. 检查 `sunna-qianxia-v4\port_v2.ini` 发现生成了 `[TextureOverride_Part8_Part8A_3PureTex]`：`hash = 7070e9fb`、`match_first_index = 0`、`match_index_count = 6`，在 `$pb_skin_active == 1` 且默认 `$tamagotchi == 1` 时执行 `handling = skip`。
+  2. 核对 `profiles/sunna.json`，`Part8`（拓麻歌子屏幕）为 `originalVertexCount = 4`、`indexCount = 6` 的 1-bone 单位矩形 Quad；手动注释该段并热重载后画面冻结与大世界黑屏立即消失。
+- **根本原因**：
+  - 引擎全屏后处理、画面 Blit 与大世界 3D 合成 Pass 均复用同一个 **4 顶点 6 索引标准单位 Quad IB**（`0,1,2,0,2,3`，哈希 `7070e9fb`）。
+  - 在 DX12 下仅凭 `hash` + `match_first_index = 0` + `match_index_count = 6` 发射 `PureTex` / `Skip`（尤其带 `handling = skip`）无法区分角色 4 顶点挂件屏幕与全屏后处理 Quad，角色激活时直接将整帧 3D 合成 Pass 跳过，导致角色界面冻结、大世界黑屏只剩后续 2D UI。
+- **通用修复方案**：
+  - [`V4DrawEmitter.cs`](file:///d:/ProjectBunny-Test/ModManager/src/ProjectBunny.Core/Services/ConverterV4/Emit/V4DrawEmitter.cs)：新增 `IsSharedUnitQuadRange(CharacterPartProfile part, PartDrawRange range)`（判定 `FirstIndex == 0 && IndexCount == 6 && (PreSkin is null || PreSkin.OriginalVertexCount <= 4)`），在 Standalone Skip、UncoveredSkip 与分组 PureTex 发射阶段自动跳过此类共享单位 Quad IB，并输出 `[V4 Guard]` 注释。
+  - 回归单测：[`V4Phase4ThinEmitterAndVerifierTests.Emit_SkipsSharedUnitQuadIbPureTexAndSkipOverrides_ToPreventFullscreenBlitCollision`](file:///d:/ProjectBunny-Test/ModManager/tests/ProjectBunny.Core.Tests/V4Phase4ThinEmitterAndVerifierTests.cs)。
+- **适用边界**：所有角色皮肤中以 4 顶点 6 索引标准单位 Quad IB 作为纯贴图覆盖或隐藏目标的挂件屏幕/指示牌部位。
+
+---
+
+### KB-062：铃默认皮肤 Mod 下半身整截消失、头发混叠与左耳环残留
+
+- **实机症状**：
+  - `kagamine_rin_belle_a2ddf.zip`（镜音铃）进游戏后下半身完全消失、头发一半原版深蓝一半镜音黄；修好主体后左耳仍残留原版耳环。
+  - `levi_belle_sensualbunny.zip`（`VibrantManager`）腰腿缺失，V4 预检报 `BelleStoreLegsA` 越界骨骼保护（最大骨骼 34 >= 当前 27 根）。
+- **取证与排查过程**：
+  1. 扫描 `Rin01HairBlend.buf` / `BelleStoreHairBlend.buf`（DX11 IB `aa9ffb85`）最大有效骨骼为 `34`（35 根骨骼）；`Rin01LegBlend.buf` / `BelleStoreLegsBlend.buf`（DX11 IB `e6afd8d1`）最大有效骨骼为 `24`（27 根骨骼）。
+  2. 核对 [`profiles/belle.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/belle.json) 默认皮肤发现：`91dbea7b`（27 骨骼，实际为 Legs）被误命名为 `Hair` 且同时塞进了 `aa9ffb85`、`e6afd8d1` 与 `36513718`；`36513718`（35 骨骼，实际为 Hair）被命名为 `Part3` 且也挂了 `aa9ffb85`。
+  3. 铃默认皮肤站场执行免重启 `pbmm profile probe --character belle --skin default --json`，精准命中缺失的 `Earrings`（`07920753` → DX12 `67f7fd9d`，756 索引，4 骨骼）与 `FaceShadow`（`403eace9` → DX12 `311d98bd`，4494 索引，35 骨骼）。
+- **根本原因**：
+  - 早期指纹库合入时未按 `boneCount` 与 `originalVertexCount` 交叉校验，将 `Hair`（35 骨骼）与 `Legs`（27 骨骼）的 DX11/DX12 哈希混写在同一部位导致双哈希碰撞与假越界保护，同时漏收小配件 `Earrings` / `FaceShadow`。
+- **通用修复方案**：
+  - 修正 [`profiles/belle.json`](file:///d:/ProjectBunny-Test/ModManager/profiles/belle.json) 默认皮肤：解耦 `Hair`（`36513718` ↔ `aa9ffb85`，35 骨骼）与 `Legs`（`91dbea7b` ↔ `e6afd8d1`，27 骨骼）并清理交叉的 `knownDx11VbHashes` / `knownDx12*Hashes`；补录 `Earrings`（`67f7fd9d`）与 `FaceShadow`（`311d98bd`）。
+  - 实机复测 `kagamine_rin_belle_a2ddf.zip` 转为 `readiness: 1`（0 警告 0 错误），7 个部位全命中，耳环与刘海阴影正常隐藏。
+- **适用边界**：全部基于铃默认皮肤（`default`）制作的 DX11 角色 Mod。
+
+---
+
+### KB-063：`CommandList` 段名含空格被 `run =` 正则与命名空间扁平化截断，致整具身体退化为 `IsNullIb` 消失
+
+- **实机症状**：
+  - `Yi Xuan_C1-yyzj-V2.rar`（仪玄 `墨形影踪`）转 DX12 后，进游戏角色头部以下全部消失；检查转换 ZIP 发现无 `PortMeshes/` 目录、`isV3PreSkin = false`，`BodyA / BodyB / BodyC` 全被降级为无条件 `handling = skip`。
+- **根本原因**：
+  1. 源 INI 的绘制命令列表段名含空格（`[CommandList_IB_Yi Xuan_C1_身体_Component1]`），IB 段通过 `run = CommandList_IB_Yi Xuan_C1_身体_Component1` 间接执行全部 `drawindexed`。
+  2. 多 INI 扁平化时，`NamespaceResolver.RewriteSingleFullTarget` 落入 `UnqualifiedSectionOrResRegex`（不允许空格），在空格处截断为 `CommandList_IB_Yi` 导致调用目标未被重命名；同时 `Dx11ConverterIr.HasTransitiveDrawCall`、`V4SemanticAnalyzer.RunLineExpandRegex`、`PreSkinPlanAssemblyPass`、`PortIniValidator` 与 `ModDiagnosticService` 中的 `run = ([^\s;]+)` 均在空格处截断。
+  3. 导致 `HasTransitiveDrawCall` 返回 `false`，`V4SemanticAnalyzer` 将 `BodyA / BodyB` 误转为 `IsNullIb = true`，连带丢弃 `Body` 的 `PreSkin` 与全部网格资产。
+- **通用修复方案**：
+  - `NamespaceResolver.RewriteSingleFullTarget`：无反斜杠的目标先做 `localSymbolsByDoc` / `symbolsByNamespace` 整串精确查表，再走正则替换。
+  - `Dx11ConverterIr.HasTransitiveDrawCall`、`V4SemanticAnalyzer.RunLineExpandRegex`、`PreSkinPlanAssemblyPass`、`PortIniValidator`、`ModDiagnosticService`：将 `run =` 目标捕获从 `[^\s;]+` 放宽为 `[^;\r\n]+` 并 `.Trim()`。
+  - 回归单测：`ConverterV4GraphCompilerTests.V4Converter_PreservesSpacedCommandListDraws_AcrossMultiIniFlattening`。
+- **适用边界**：所有 `CommandList` / `CustomShader` / `Resource` 段名包含空格的 DBMT / Catter 导出 DX11 Mod（单 INI 与多 INI 扁平化场景均覆盖）。
+
+---
+
+### KB-064：双皮肤共享同 IB 网格的条件 `LightMap` 覆写漏合并，致胸腹/大腿残留原版灰暗脏斑
+
+- **实机症状**：
+  - `Aria_Robot皮肤上有黑圈.zip`（爱芮机器人形态 2，一套包同时适配 `默认皮肤` 与 `不和谐音`）转 DX12 后，胸口、腰侧、下腹与大腿残留大片原版服装 AO 阴影/灰暗脏斑。
+- **根本原因**：
+  1. `profiles/aria.json` 中 `default` 与 `不和谐音` 两套皮肤的 `Form2Body`（共用同一 DX12 IB `e5209571`）均未登记 `knownDx11TextureHashes`。
+  2. 补齐两套皮肤各自的 `ps-t5` 哈希（`default`：`ba534b39`/`a588ea59`；`不和谐音`：`263f8811`/`99f9094c`）后，双皮肤单包按 `$active4 == 0` / `$active4 == 1` 分别条件覆写两套皮肤的 `LightMap`；原 `Dx11ProfileMatcher` 仅查当前命中皮肤的哈希、且遇到 `DistinctNormalizedBodies.Count > 1` 时直接 `continue` 跳过，导致另一套皮肤的 `LightMap` 漏绑。
+- **通用修复方案**：
+  - `profiles/aria.json`：为 `default` 与 `不和谐音` 两套皮肤的 `Form2Body` 各自补齐 `ps-t3..t6` 真实 DX11 贴图哈希。
+  - `Dx11ProfileMatcher`：新增 `IsStrictlyConditionalThisOverride` 判定；对共享同一 `Dx12IbHash` 的同角色兄弟皮肤，自动池化其中严格受 `if` 守卫的 `this =` 覆写哈希；当同一槽位命中多个严格条件覆写体时，按归一化内容去重（自动折叠 `.1024` 别名）后合并为同一 `SiblingTextures` 路由，双皮肤条件分支完整保留。
+  - 回归单测：`ConverterV4GraphCompilerTests.V4Converter_MergesDualSkinConditionalLightMaps_OnSharedIbPart`。
+- **适用边界**：所有单包同时适配同一角色多套共享网格皮肤、通过标志位（如 `$active4 == 0/1`）条件切换多组 DX11 贴图哈希的 Mod。
+
+---
+
+### KB-065：单 IB 源 INI 残留起点越界死 `drawindexed` 触发 `IR_DRAWINDEXED_OUT_OF_BOUNDS` 硬阻断
+
+- **实机症状**：
+  - `某樱-伯尼丝.zip`（`Burnice Cowgirl v1.0`）转换失败，报错 `[IR_DRAWINDEXED_OUT_OF_BOUNDS] drawindexed(13866, 222960, 0) 超出索引缓冲 Resource0Burnice1111AIB 长度 222960`。
+- **根本原因**：
+  - Mod 作者在 Blender 删减腰带子网格后，未删除源 INI 中的 `if $down == 0 / drawindexed = 13866, 222960, 0`，其 `startIndex == ibIndexCount` 起点即越界。DX11 硬件会静默忽略该无效绘制，而 V4 `IrVerificationPass` 对 `start >= indices.Length` 一律判为 `Error` 硬阻断。
+- **通用修复方案**：
+  - `DrawLoweringPass.cs`：对单 IB 场景（无 `So0StaticPlan` / `MultiIbStaticPlan` / 跨部位动态借用）计算物理 IB 总索引数 `SingleIbIndexCount`；在 `LowerDrawStmt` 遇到 `dCount >= 0 && dStart >= maxIdx` 时直接剪枝该死绘制，并写入 `V4_PRUNED_DEAD_DRAWINDEXED` 警告（保留对负值与真实部分越界的校验）。
+  - `IrVerificationPass.cs`：`Verify` 仅清理自身 Pass 的旧诊断，不再覆盖上游 Pass 产出的告警。
+  - 回归单测：`V4Phase4ThinEmitterAndVerifierTests.DrawLoweringPass_PrunesOutOfBoundsDeadDrawIndexed_WhenStartReachesSingleIbEnd`。
+- **适用边界**：所有单 IB 网格因手工精简/删除尾部子网格而遗留 `start >= ibIndexCount` 死 `drawindexed` 的 DX11 Mod。
+
+---
+
+### KB-066：多变体 `Texcoord` 源包缺失某变体 `.buf` 文件导致 `vb1` 悬空未定义资源报错
+
+- **实机症状**：
+  - `某樱-星见雅.zip`（内嵌 `Miyabi_Hair_Mod_V1.4_Standalone/MiyabiHairMod.ini`）转换失败，报错 `段 [TextureOverride_Part3_Part3A_5Draw] / [Part3B_6Draw] 引用了未定义的资源 [Resource_ns_ini1_MiyabiHairMod_MiyabiHairTexcoordLongSideBangsLongSide]`。
+- **根本原因**：
+  - 源压缩包漏打包了某发型变体的 `Texcoord.buf`。`PreSkinPlanAssemblyPass` 在扫描多变体 `distinctTcs` 时正确跳过了缺文件的变体，但后续对 `vg.TexcoordSectionBody` 做文本重写时仅替换了 `tcRename` 中的有效资源名，导致缺失文件的 `vb1 = Resource_*` 原样残留在 `TexcoordBlock` 中。
+- **通用修复方案**：
+  - `PreSkinPlanAssemblyPass.cs`：收集缺失资源或 `!Vfs.HasBytes(...)` 的 `missingTcs` 集合，输出 `V4_MISSING_VARIANT_TEXCOORD` 警告，并在重写 `TexcoordBlock` 时将悬空 `vb1` 自动回退到同部位首个有效变体缓冲 `tcVariants[0].OutputResName`。
+  - 回归单测：`V4Phase4ThinEmitterAndVerifierTests.PreSkinPlanAssemblyPass_FallsBackMissingVariantTexcoordBuf_WithoutDanglingResource`。
+- **适用边界**：所有多变体 `vb1`（Texcoord）条件切换且源包漏打包个别 `.buf` 的 DX11 Mod。
+
+---
+
+### KB-067：混合 `[Present]` 条件块泄漏 Compute Shader 与可选插件变量（`KatFXMatcap` / `CustomPhysicsLib`）未中和
+
+- **实机症状**：
+  - `艾尔妲_(韩).zip` 转换失败，同时报：① `[Present]` 直接或间接调用了计算着色器 `CustomShader_ns_EldredaWeaponColor_EldWeaponBake`；② 未解析的外部跨命名空间变量 `$\KatFXMatcap\char_id` / `char_style` / `char_strength` 及 `$\CustomPhysicsLib\ZZMI\available`。
+- **根本原因**：
+  1. `PresentAndControlFlowPass.CollectComputeCommandLists` 未将 `CustomShader` 本身（含直接声明非 `null` `cs =` 的段）加入 `computeCommandLists`；且 `PartitionPresentSectionInstances` 仅在顶层语句「纯 compute」时才剥离到 `DeferredPreSkinComputeStmts`，一旦同一个 `if` 块内同时混合了 2D UI/普通调用与 Compute 烘焙调用，整块就会落入 `[Present]`。
+  2. `ExternalLibraryAdapter` 未登记可选 DX11 插件 `KatFXMatcap` 与 `CustomPhysicsLib`，且其外部变量正则未允许二级反斜杠路径（如 `$\CustomPhysicsLib\ZZMI\available`）。
+- **通用修复方案**：
+  - `PresentAndControlFlowPass.cs`：`CollectComputeCommandLists` 纳入 `texCsNames` 及显式声明非 `null` `cs =` 的 `CustomShader`（严格排除 2D 图形段常见的 `cs = null`）；将 `PartitionPresentSectionInstances` 升级为递归 `SplitPresentStmt`，按分支精确拆分混合 `if` 块中的 Compute 与非 Compute 语句，并在 `FilterPresentStmt` 中同步过滤外部插件语句。
+  - `ExternalLibraryAdapter.cs`：扩展 `StrippedExternal*Regex` 支持多级命名空间路径 `[A-Za-z0-9_.\\-]+`，并以 `SafeDegraded` 注册 `KatFXMatcap` 与 `CustomPhysicsLib`。
+  - 回归单测：`V4Phase4ThinEmitterAndVerifierTests.PresentAndExternalVars_SplitsMixedComputeFromPresent_AndNeutralizesKatFxAndCustomPhysicsLib`。
+- **适用边界**：所有在 `[Present]` 混合调用 2D 菜单与 Compute 贴图烘焙的 Mod，以及含可选第三方插件 `KatFXMatcap` / `CustomPhysicsLib` 钩子的 Mod。
+
+---
+
+### KB-068：GBK (CP936) 编码中文文件名 `.zip` 在 .NET 8 下解码乱码致全部 PreSkin 丢失
+
+- **实机症状**：
+  - `某樱-叶瞬光.zip` 预检命中 23 个网格，但直接转换 `.zip` 报 `检测到 3D 网格替换但产物未生成完整的 PreSkin 或替换 IB`（`diagnostics.isV3PreSkin: false`）；解压到目录再转换则所有 18 个部位 PreSkin 全部正常生成。
+- **根本原因**：
+  - 该压缩包由中文 Windows 打包工具生成，中文文件名（如 `0YE身体Position.buf`）采用 GBK (CP936) 编码且未置位 ZIP UTF-8 标志位（`flag_bits & 0x800 == 0`）。.NET 8 `ZipFile.OpenRead` 默认按 UTF-8 解码，所有中文路径出现 `\uFFFD` 替换字符，导致 `ModSourceVfs.ResolvePath` 无法匹配任何中文 `.buf`/`.ib`，全部 `PreSkin` 变体被跳过。
+- **通用修复方案**：
+  - `ModSourceVfs.cs`：新增 `OpenZipReadWithEncodingFallback`，先按默认 UTF-8 打开 `.zip`，一旦检测到任意条目 `FullName` 含 `'\uFFFD'`，自动注册 `CodePagesEncodingProvider.Instance` 并以 `Encoding.GetEncoding(936)` 重开（.NET 规范对置位 `0x800` 的 UTF-8 条目仍优先走 UTF-8，混装包同样兼容）。
+  - 回归单测：`V4Phase4ThinEmitterAndVerifierTests.ModSourceVfs_DecodesGbkEncodedChineseZipEntries_AndIgnoresCsNullInCustomShader`。
+- **适用边界**：所有在中文 Windows 下打包、未设 UTF-8 标志位且包含中文资产文件名的 `.zip` Mod 压缩包。
+
+---
+
+### KB-069：多 INI 对同一部位（如 `FaceShadow`）各自声明条件 `handling = skip` 时第二个被静默丢弃
+
+- **实机症状**：
+  - `某樱-星见雅.zip`（主体 `Miyabi.ini` + 独立发型包 `MiyabiHairMod.ini`）切换刘海（`Alt + ↑`）后，额头上依然残留原版齐刘海阴影（`FaceShadow` 未隐藏）。
+- **根本原因**：
+  - `Miyabi.ini`（`if $controlHair == 2 && $Bangs != 0`）与 `MiyabiHairMod.ini`（`if $Bangs != 0`）均针对同一 `FaceShadow` IB（`acff032e` → DX12 `c288a668`）声明了条件 `handling = skip`。`V4DrawEmitter` 第 10 节逐条遍历 `IsSkipOnly` 计划，首条发射后立即将 `c288a668:0:6702` 加入 `emittedDrawRangeKeys`，导致第二条（独立发型包的刘海阴影隐藏条件）被去重直接丢弃。
+- **通用修复方案**：
+  - `V4DrawEmitter.cs`：将第 10 节 `IsSkipOnly` 计划按 `(drawHash, PartId)` 分组（与第 12 节非 Skip `PureTex` 一致）；若同组含无条件 `handling = skip` 则直接发无条件隐藏，否则将所有条件 `if ... / handling = skip / endif` 去重合并进同一个 `[TextureOverride_<PartId>_Skip_<N>]` 段顺序输出。
+  - 回归单测：`V4Phase4ThinEmitterAndVerifierTests.Emit_MergesMultipleConditionalSkipOverrides_ForSamePartAcrossSubInis`。
+- **适用边界**：所有主 INI 与附加子 INI（发型/配饰扩展包）同时对同一原版部件（`FaceShadow`、发饰、披风等）声明条件 `handling = skip` 的多 INI 组合 Mod。
+
+---
+
+### KB-070：多 INI 延迟移入 `[CommandList_PreSkin_*]` 的 Compute 贴图烘焙因缺少子 INI `$*_active = 1` 置位而静默跳过
+
+- **实机症状**：
+  - `艾尔妲_(韩).zip` 补齐 `Weapon` 指纹后，武器预设换色生效，但自定义调色盘滑块调节完全无反应。
+- **根本原因**：
+  - 原 DX11 `[Present]` 在本帧所有 3D Draw 之后运行，此时子 INI（如 `Eldreda_Weapon_Color.ini`）的 `$ns_EldredaWeaponColor_active` 已被 3D Draw 置 `1`。V4 将 `[Present]` 中的 `CustomShader_ns_EldredaWeaponColor_EldWeaponBake` 提升到 `[CommandList_PreSkin_Body]`（早于全部 3D Draw）执行，但 `V4PreSkinEmitter` 仅输出 `Body` 自己的 `ActiveFlagAssignments`（`$ns_EldredaFormalDress_active = 1`），导致 `if ... && $ns_EldredaWeaponColor_active == 1` 永远判假（上一帧 `[Present]` 已 `post = 0`）。
+- **通用修复方案**：
+  - `V4PreSkinEmitter.cs`：在首个 `CommandList_PreSkin_*` 发射 `plan.DeferredPreSkinComputeStmts` 前，自动镜像补齐 `plan.LegacyMatch.ActiveFlagsToInject` 与同包 `DrawPlans` 中全部尚未输出的 `$*_active = 1` 标志位，使延迟 Compute 烘焙的活跃状态语义与原 DX11 `[Present]` 完全等价。
+  - `V4DrawEmitter.cs`：在发射 2D `RWTexture2D` Compute `CustomShader` 时，若段内写了 `x/y/z/wN =` 且源 INI 省略了 `cs-t120 = IniParams`，自动在 `dispatch =` 前一行补齐 `cs-t120 = IniParams`。
+  - `V4AssetPackager.cs`：对 `plan.TextureComputeShaders` 优先调用 `meg.TryPrecompileShaderToSm6Cso` 预编译为零售签名 SM6 `.cso`（与 `OffscreenBakeBuilder` 保持一致），解决裸 `.hlsl` Compute Shader 在零售版游戏运行时无法建出 Compute PSO 导致全部调色盘烘焙输出全黑的问题。
+- **适用边界**：所有多 INI 组合包中，子 INI 在 `[Present]` 内通过自身 `$active == 1` 守卫触发 Compute 贴图烘焙的 Mod。
+
+---
+
+### KB-071：纯贴图范围段调用条件辅助绘制触发 `v3-skip-missing-draw` + `[Present]` 非混合 `if` 外部变量漏中和
+
+- **实机症状**：
+  - `8d25fb`（艾尔妲 `Formal Dress Ver 1.42(dx12) 4K`）转换失败，报：① `[Present]` 引用未解析外部变量 `$\CustomPhysicsLib\ZZMI\available` / `enable`；② `[TextureOverride_Weapon_WeaponA_1Draw]` 设置了 `handling = skip` 但未执行 `drawindexed`。
+- **根本原因**：
+  1. `[TextureOverrideEldWeapon]` 本身无 `ib =` 替换也无 `handling = skip`，但调用了内含条件 `drawindexed` 的附加特效辅助段 `CommandListFxBodyRedraw`。`GeometryMergePass` 因 `hasTransitiveDraw == true` 未将其归类为 `PureTextureRangeDraw`，`DrawLoweringPass` 也因传递检测到 helper 里的 `drawindexed` 而跳过补发武器自身主绘制 `drawindexed = 9972, 0, 0`。
+  2. `PresentAndControlFlowPass.FilterPresentStmt` 未对非混合 `IniIfChainStmt` 条件和 `IniAssignmentStmt` 右值调用 `ExternalLibraryAdapter.NeutralizeStrippedExternalVarsInExpression`。
+- **通用修复方案**：
+  - `GeometryMergePass.cs`：当 `so0StaticPlan is null && distinctIbs.Count == 0 && !hasReplacedPreSkin` 且本段自身既无直接 `drawindexed` 也无 `handling = skip` 时，即使调用了含条件绘制的 helper 仍归类为 `PureTextureRangeDraw`。
+  - `DrawLoweringPass.cs`：对 `PureTextureRangeDraw` 仅在本段自身未直接发射绘制（`!hasDirectDraw`）时补发 `drawindexed = IndexCount, FirstIndex, 0`。
+  - `PresentAndControlFlowPass.cs`：`FilterPresentStmt` 对赋值右值与 `if` 条件统一调用 `NeutralizeStrippedExternalVarsInExpression`。
+  - 回归单测：`V4Phase4ThinEmitterAndVerifierTests.PureTexRangeDraw_CallingConditionalHelperWithoutHandlingSkip_StillEmitsPrimaryDraw_AndNeutralizesPresentExternalVars`。
+- **适用边界**：所有通过无 `handling = skip` 的纯贴图范围段挂接条件特效重绘 helper，或在 `[Present]` 中检查可选外部插件变量的 DX11 Mod。
+
+---
+
+### KB-072：RabbitFX 宿主调用 `BLEND_FACTOR` `[CustomShader*]` 丢失 `FXMap` 镂空致丝袜纹身出现矩形底块
+
+- **实机症状**：
+  - `某樱-叶瞬光.zip`（叶瞬光 `镇海旗袍 v1.1`）在白丝常态下左大腿纹身四周出现明显粉色/肉色矩形条带割裂白丝；开大后红云腿纹覆盖整条左腿呈实心鲜红。
+- **根本原因**：
+  1. 纹身/红云片面位于腿部网格外侧 `1–4 mm` 处，在 DX11 下同时依赖宿主 `TextureOverride_Part3` 的 RabbitFX `TransparencyMask`（`LG.dds`）`FXMap` 像素镂空裁剪与 `[CustomShader*TransparencyZP0/AZPB]` 自身的 `blend = ADD BLEND_FACTOR INV_BLEND_FACTOR`（`0.8` / `0.85`）。
+  2. DX12 为保护 `CustomShader*` 的混合状态（KB-054）对其禁用 `CommandList\PB\RFXDraw` 路由，裸 `drawindexed` 跳过了 `CustomShader\PB\RFXCutoutDepth` 深度预通，导致 `LG.dds` 中 `alpha < 0.20` 的透明底像素未被 `discard` 而是以 80%–85% 不透明度直接混到丝袜上。
+- **通用修复方案**：
+  - `Dx12ModService.cs`：在 `pb_core.ini` 新增 `global $rfx_cutout_ready = 0` 与 `[CommandListRFXCutoutPrepass]`，在 RabbitFX 镂空激活且非描边通道时先用 `CustomShader\PB\RFXCutoutDepth` 写入非透明像素深度并恢复 `ps-t3`，随后置位 `$rfx_cutout_ready = 1`（深度/阴影通道置 `2`）。
+  - `V4CompiledPlan.cs` & `DrawLoweringPass.cs`：记录由 RabbitFX 宿主调用的 `RfxCalledBlendCustomShaders`。
+  - `V4DrawEmitter.cs`：对这类单 `drawindexed` caller-PSO `BLEND_FACTOR` `CustomShader`，自动生成保留自身混合状态但改为 `depth_func = equal` + `depth_write_mask = zero` 的 `*_RfxCutout` 段与 `[CommandList_V4_RfxBlend_*]` 包装段（无 RFX 激活时自动回退原段），并将调用点重定向至包装段。
+  - `PortIniValidator.cs`：白名单放行 `CommandList\PB\RFXCutoutPrepass` 与 `$\PB\rfx_cutout_ready`。
+  - 回归单测：`V4Phase4ThinEmitterAndVerifierTests.RfxHostedCallerBlendCustomShader_WrapsWithCutoutPrepass_AndPreservesBlendFactor`。
+- **适用边界**：所有在 RabbitFX `FXMap` 宿主内使用 caller-PSO `BLEND_FACTOR` `CustomShader` 叠加半透明纹身/花纹/薄纱片面的 DX11 Mod。
+
+---
+
+### KB-073：跨部件 `so0` 静态合并遗漏 `[CustomShader*]` 内 `drawindexed` 致腿部消失
+
+- **实机症状**：
+  - `26820c`（星见雅 `111Miyabi_v1.0.rar`）迁入新管理器后双腿完全消失、黑色高跟鞋悬空，上身与外套正常。
+- **根本原因**：
+  - `[TextureOverride_Body_BodyA_4Draw]` 跨部件借用了 `Hair` 的 `so0`，触发 `GeometryMergePass.TryPlanCrossPartSo0Merge` 生成 50,568 索引的压缩 `Body_BodyA_4_Merged.ib`；但 `Walk` 未处理 `IniRunStmt`，遗漏了 `run = CustomShaderTransparency` 内部的 `drawindexed = 92352, 102693, 0`（腿部网格），导致 `start = 102693` 越界于 50,568 索引的合并 IB 之外、腿部完全不绘制。
+- **通用修复方案**：
+  - `GeometryMergePass.cs`：`TryPlanCrossPartSo0Merge` 接收 `callableStmtsByName`，在 `Walk` 遇到调用含传递 `drawindexed` 的本地 `CommandList`/`CustomShader` 时主动放弃静态压缩合并，回退至动态 `vb0` 借用（完整保留原始 IB 与 `CustomShader` 偏移）。
+  - 回归单测：`V4Phase4ThinEmitterAndVerifierTests.CrossPartSo0Merge_DeclinesStaticMerge_WhenCustomShaderIssuesDrawIndexed`。
+- **适用边界**：所有同时使用跨部件 `so0` 借用与 `run = CustomShader*` / `CommandList*` 局部 `drawindexed` 的 DX11 Mod。
+
+---
+
+### KB-074：多 IB `CommandListSkinTexture` 堆叠触发段将非脸部未登记 `this =` 误挂至 `Face`
+
+- **实机症状**：
+  - `bc0a03`（`薇薇安-吸血鬼-发光1.rar`）与 `1615c2`（`某樱-薇薇安.zip`）进游戏后薇薇安面部被黑/灰/紫杂乱贴图覆盖，眼睛与头发正常。
+- **根本原因**：
+  - 源 `0.ini` 连续列出 `[TextureOverridefaceIB]`（`39944f20`）与三个未登记雨伞 IB（`S1IB`/`S2IB`/`S3IB`），随后紧跟雨伞贴图 `[TextureOverrideS]`（`e2327fb8`, `this = ResourceS`）。`Dx11ProfileMatcher` 将 4 个 IB 归为同一 `AssociatedSkinTextureIbHashes` 组，在无精确贴图哈希命中时把 `ResourceS` 位置回退误挂到 `Face` 覆写脸部漫反射；同时 `profiles/vivian-banshee.json` 缺少薇薇安旧版脸部漫反射哈希 `7b262ab6` / `66b5da8e`。
+- **通用修复方案**：
+  - `Dx11ProfileMatcher.cs`：对 `Face` / `EyeBrows` 部位，当来自多 IB `CommandListSkinTexture` 组且无精确 `KnownDx11TextureHashes` 命中时，要求段名或段体显式含 `Face|Head|Makeup|Eye|Brow|Mouth|Pupil|Iris` 词元才允许挂接（脸部从不与武器/雨伞/服装共享漫反射图集）。
+  - `profiles/vivian-banshee.json`：为 `Face` 补齐 `ps-t3` DX11 哈希 `7b262ab6`、`66b5da8e`。
+  - 回归单测：`V4Phase4ThinEmitterAndVerifierTests.MultiIbSkinTextureGroup_DoesNotAttachUncataloguedNonFaceTextureToFace`。
+- **适用边界**：所有在文件顶部集中堆叠 `CommandListSkinTexture` IB 触发段的旧版多部位 DX11 Mod。
+
+---
+
+### KB-075：知更鸟 `手杖` 武器指纹缺 DX11 哈希致武器 Mod 不生效
+
+- **实机症状**：
+  - `f5793f`（知更鸟 `[HC]-圣诞装Robin - Santa Girl`）服装正常，但武器仍为原版。
+- **根本原因**：
+  - `profiles/robin.json` 默认皮肤已收录 `手杖`（`dx12IbHash: "5a206ef9"`, `indexCount: 10758`），但 `knownDx11Hashes` 与 `knownDx11VbHashes` 均为 `null`，导致 `TextureOverrideRobinWeaponA(8341f01e)` 无法命中。
+- **通用修复方案**：
+  - `profiles/robin.json`：为默认皮肤 `手杖` 补齐 `knownDx11Hashes: ["8341f01e"]` 与 `knownDx11VbHashes: ["986fcd9a", "04e99503", "b78c1cc1"]`（并同步至本地远端缓存）。
+- **适用边界**：所有替换知更鸟默认皮肤武器（手杖）的 DX11 Mod。
+
+---
+
 ## 常见误报 / 原生预期行为（非转换器 Bug）
 
 排查新 Mod 时先排除以下已知的 DX11 原生行为或预期降级，避免重复查错：
@@ -1034,8 +1347,6 @@
    - **验证方式**：在菜单卡片内点模式切换按钮切到 **Mode 1（Tint / 绝对染色）** 或 **Mode 2（Duotone）**，此时直接按 `wheel(Hue)` 绝对取色，成色与滑块条完全一致。
 3. **Modding Studio `Skin Gloss`（`skin_gloss.hlsl` 油光/水光）滑块无效果**：
    - **原因**：该效果是绑定到游戏 3D 网格绘制上的附加 PixelShader（`blend = ADD ONE ONE`, `depth_func = equal`），依赖 DX11 引擎 VS 插值与常量缓冲寄存器布局；Converter V4 按预期由 `UnsupportedEffectPruner` 安全剥离为 `PrunedGameCbCoupled`（避免在 DX12 PSO 签名不匹配时黑屏或崩溃）。同页的 **Skin Tone（肤色深浅/饱和/暖度/底色/亮度）** 走 Compute 烘焙，在 DX12 下完全可用。
-4. **DaisyMeow 等作者的 GameBanana `Simple Toggle` 免费精简版缺失上衣/黑丝等部位（如耀嘉音 `606260`、仪玄 `599967`）**：
-   - **原因**：作者制作免费精简版时直接从源 INI 的 `[Constants]` 与 `[KeySwap*]` 中删掉了对应 `$swapkeyN`（如耀嘉音 `$swapkey9` `bra` / `$swapkey10` `bra-Tulle`，仪玄 `$swapkey12` `stockings`），仅保留 `if $swapkeyN == 1` 分支，导致 DX11 与 DX12 原生默认均为 `0`（不绘制）。如需手动显示，将产物 `port_v2.ini` `[Constants]` 中对应 `global $swapkeyN = 0` 改为 `= 1` 即可。
 
 ---
 

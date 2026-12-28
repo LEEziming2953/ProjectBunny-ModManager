@@ -86,7 +86,8 @@ internal static class GeometryMergePass
                     consumerMeta,
                     plan.So0ProducerKeyByAlias,
                     preSkinMetaByKey,
-                    plan.Graph.Resources);
+                    plan.Graph.Resources,
+                    callableStmtsByName);
             }
 
             // 2. Dynamic vb0 borrow fallback when producer IS backed but static merge declined (e.g. mismatched strides).
@@ -122,10 +123,13 @@ internal static class GeometryMergePass
                 && !hasTransitiveDraw
                 && hasHandlingSkipAny)
                 || (isReplacedPreSkinEmptySubpartSkip && dp.BorrowedSo0Draws.Count == 0);
+            var hasDirectDraw = HasTransitiveDrawCallAst(
+                stmts,
+                new Dictionary<string, IReadOnlyList<IniStmtNode>>(StringComparer.OrdinalIgnoreCase));
             var isPureTextureRangeDraw = so0StaticPlan is null
                 && distinctIbs.Count == 0
-                && !hasTransitiveDraw
-                && !hasReplacedPreSkin;
+                && !hasReplacedPreSkin
+                && (!hasTransitiveDraw || (!hasDirectDraw && !hasHandlingSkipAny));
             var isConditionalGeometryDraw = !isPureTextureRangeDraw
                 && !isSkipOnlyRangeDraw
                 && so0StaticPlan is null
@@ -194,7 +198,8 @@ internal static class GeometryMergePass
         PreSkinMeta consumerMeta,
         IReadOnlyDictionary<string, (string PreSkinKey, string PartId)> so0ProducerKeyByAlias,
         IReadOnlyDictionary<string, PreSkinMeta> preSkinMetaByKey,
-        IReadOnlyDictionary<string, ResourceGraphNode> resources)
+        IReadOnlyDictionary<string, ResourceGraphNode> resources,
+        IReadOnlyDictionary<string, IReadOnlyList<IniStmtNode>> callableStmtsByName)
     {
         if (consumerMeta.PosStride != 40
             || string.IsNullOrEmpty(consumerMeta.PrimaryTexcoordVfs)
@@ -285,6 +290,18 @@ internal static class GeometryMergePass
                                     usedSet.Add((uint)v);
                                 }
                             }
+                        }
+                        break;
+                    case IniRunStmt r:
+                        var runTarget = r.TargetSection.Trim();
+                        if (!runTarget.Contains('\\')
+                            && callableStmtsByName.TryGetValue(runTarget, out var runSubStmts)
+                            && HasTransitiveDrawCallAst(runSubStmts, callableStmtsByName))
+                        {
+                            // A helper CommandList or CustomShader issues drawindexed against this draw's IB;
+                            // static IB compaction/remapping does not rewrite helper-local draw offsets, so decline
+                            // static so0 merge and fall back to dynamic vb0 borrow (which keeps the original IB intact).
+                            return false;
                         }
                         break;
                     case IniIfChainStmt ic:

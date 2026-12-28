@@ -303,7 +303,27 @@ public static class NamespaceResolver
         string RewriteSingleFullTarget(string target, int docIdx, HashSet<string>? sectionLocals = null)
         {
             if (string.IsNullOrWhiteSpace(target)) return target;
-            var m = FullPathQualifiedTargetRegex.Match(target.Trim());
+            var trimmed = target.Trim();
+
+            // Exact unqualified lookup first so CommandList/CustomShader/Resource names containing spaces
+            // (e.g. `run = CommandList_IB_Yi Xuan_C1_身体_Component1`) resolve cleanly before token-regex splitting.
+            if (!trimmed.Contains('\\'))
+            {
+                if (localSymbolsByDoc.TryGetValue(docIdx, out var curMap)
+                    && curMap.TryGetValue(trimmed, out var exactLocal))
+                {
+                    return exactLocal.FlattenedUniqueName;
+                }
+                var curNs = effectiveNamespaces[docIdx];
+                if (!string.IsNullOrEmpty(curNs)
+                    && symbolsByNamespace.TryGetValue(curNs, out var nsMap)
+                    && nsMap.TryGetValue(trimmed, out var exactNs))
+                {
+                    return exactNs.FlattenedUniqueName;
+                }
+            }
+
+            var m = FullPathQualifiedTargetRegex.Match(trimmed);
             if (!m.Success)
             {
                 return RewriteExprOrToken(target, docIdx, sectionLocals);

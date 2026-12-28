@@ -624,7 +624,7 @@ internal static class Dx11IniSyntax
                     return true;
                 }
 
-                var rm = Regex.Match(line, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^\s;]+)", RegexOptions.IgnoreCase);
+                var rm = Regex.Match(line, @"^(?:pre[ \t]+|post[ \t]+)?run[ \t]*=[ \t]*([^;\r\n]+)", RegexOptions.IgnoreCase);
                 if (rm.Success)
                 {
                     var target = rm.Groups[1].Value.Trim();

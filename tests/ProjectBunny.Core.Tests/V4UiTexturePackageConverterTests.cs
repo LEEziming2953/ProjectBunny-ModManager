@@ -247,4 +247,97 @@ public sealed class V4UiTexturePackageConverterTests
             if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public void Tier2DynamicUiPack_WithUiHandlingSkipAndSkinTextureProbe_IsClassifiedAsUiNot3dHair()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"v4_ui_tier2_skip_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "JaneUI");
+        Directory.CreateDirectory(Path.Combine(srcDir, "dds"));
+        try
+        {
+            // Jane Doe Tier-2 UI pack with `run = CommandListSkinTexture` on passive 3D probe (`3275b812`)
+            // and conditional `handling = skip` on non-3D UI element hashes (`3a2610c0`, KB-059).
+            File.WriteAllText(Path.Combine(srcDir, "main.ini"), """
+                [Constants]
+                global $isTextureActiveJane = 0
+
+                [Present]
+                post $isTextureActiveJane = 0
+
+                [TextureOverrideJaneBodyIB]
+                hash = 3275b812
+                run = CommandListSkinTexture
+                match_priority = 1
+                $isTextureActiveJane = 1
+
+                [TextureOverrideCharacterMenuJane]
+                hash = 96cc573a
+                ps-t0 = ResourceCardCharacterMenuJane
+
+                [TextureOverrideUiHide]
+                hash = 3a2610c0
+                if $isTextureActiveJane == 1
+                    handling = skip
+                endif
+
+                [ResourceCardCharacterMenuJane]
+                filename = .\dds\01.dds
+                """);
+
+            File.WriteAllText(Path.Combine(srcDir, "Film.ini"), """
+                [Constants]
+                global $active
+
+                [Present]
+                post $active = 0
+
+                [TextureOverrideAct]
+                hash = 3275b812
+                run = CommandListSkinTexture
+                $active = 1
+
+                [TextureOverride1]
+                hash = 586cc60f
+                run = Commandlist1
+
+                [Commandlist1]
+                if $active == 1
+                    this = Resource1
+                endif
+
+                [Resource1]
+                filename = .\dds\05.dds
+                """);
+
+            File.WriteAllBytes(Path.Combine(srcDir, "dds", "01.dds"), [1, 2, 3, 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "dds", "05.dds"), [5, 6, 7, 8]);
+
+            var v4 = new V4ConverterService();
+            var outZip = Path.Combine(tempRoot, "jane-ui-DX12-v4.zip");
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(ModName: "Jane", EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+
+            Assert.True(res.Success, res.Message);
+            Assert.NotNull(res.Preflight);
+            Assert.True(res.Preflight!.IsUiTexturePack);
+            Assert.Equal(2, res.Preflight.RemappedCharacterProbeCount);
+
+            var extracted = Path.Combine(tempRoot, "extracted");
+            ZipFile.ExtractToDirectory(outZip, extracted);
+            var portIni = File.ReadAllText(Path.Combine(extracted, "port_v2.ini"));
+
+            Assert.Contains("[ShaderRegex_PbUiSpritePs]", portIni, StringComparison.Ordinal);
+            Assert.DoesNotContain("CommandListSkinTexture", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Resource\\PB\\Diffuse", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("handling = skip", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("allow_duplicate_hash = true", portIni, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
 }

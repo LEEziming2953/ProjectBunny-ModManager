@@ -680,7 +680,25 @@ internal static class V4AssetPackager
 
         foreach (var texCs in plan.TextureComputeShaders)
         {
-            manifest.TexComputeShaderFiles[texCs.Name] = EmitNormalizedHlsl(texCs.HlslVfsPath, "pb_texcs", isComputeShader: true);
+            var safeStem = Regex.Replace(texCs.Name, @"[^A-Za-z0-9_]", "_");
+            var csoRel = meg.TryPrecompileShaderToSm6Cso(
+                string.Empty,
+                texCs.HlslVfsPath,
+                Reflection.HlslStageKind.Compute,
+                $"pb_texcs_{safeStem}");
+            var compiledArtifact = csoRel is not null
+                ? meg.PrecompiledShaders.FirstOrDefault(x => x.RelativePackagePath.Equals(csoRel, StringComparison.OrdinalIgnoreCase))
+                : null;
+            if (compiledArtifact is not null)
+            {
+                var csoFileName = Path.GetFileName(compiledArtifact.RelativePackagePath.Replace('\\', '/'));
+                File.WriteAllBytes(Path.Combine(outShadersDir, csoFileName), compiledArtifact.Bytecode);
+                manifest.TexComputeShaderFiles[texCs.Name] = csoFileName;
+            }
+            else
+            {
+                manifest.TexComputeShaderFiles[texCs.Name] = EmitNormalizedHlsl(texCs.HlslVfsPath, "pb_texcs", isComputeShader: true);
+            }
         }
 
         // 6. Materialize all live texture / auxiliary / RWTexture2D / buffer resources.

@@ -196,8 +196,14 @@
             "boneCount": null,
             "originalVertexCount": null
           },
-          "knownDx11Hashes": null,
-          "knownDx11VbHashes": null,
+          "knownDx11Hashes": [
+            "8341f01e"
+          ],
+          "knownDx11VbHashes": [
+            "986fcd9a",
+            "04e99503",
+            "b78c1cc1"
+          ],
           "textureSlotMap": null,
           "knownDx11TextureHashes": null,
           "knownDx12IbHashes": [

@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text;
 using System.Text.RegularExpressions;
 using SharpCompress.Archives;
 using SharpCompress.Readers;
@@ -40,7 +41,7 @@ internal sealed class ModSourceVfs : IDisposable
         var ext = Path.GetExtension(full).ToLowerInvariant();
         if (ext == ".zip")
         {
-            using var zip = ZipFile.OpenRead(full);
+            using var zip = OpenZipReadWithEncodingFallback(full);
             foreach (var entry in zip.Entries)
             {
                 if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\')) continue;
@@ -363,6 +364,18 @@ internal sealed class ModSourceVfs : IDisposable
         }
 
         return true;
+    }
+
+    private static ZipArchive OpenZipReadWithEncodingFallback(string zipPath)
+    {
+        var zip = ZipFile.OpenRead(zipPath);
+        if (zip.Entries.Any(e => e.FullName.Contains('\uFFFD')))
+        {
+            zip.Dispose();
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            zip = ZipFile.Open(zipPath, ZipArchiveMode.Read, Encoding.GetEncoding(936));
+        }
+        return zip;
     }
 
     public void Dispose()

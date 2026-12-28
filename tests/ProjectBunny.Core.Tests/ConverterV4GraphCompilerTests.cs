@@ -6277,6 +6277,580 @@ public sealed class ConverterV4GraphCompilerTests
     }
 
     [Fact]
+    public void V4Converter_PreservesConditionalGuard_OnRangeSkipOnlyTextureOverride()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"v4_range_cond_skip_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "mod");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extracted");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "blend.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(srcDir, "tc.buf"), new byte[3 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), new byte[3 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_d.dds"), CreateMinimalDdsBytes());
+
+            // Lindverne default skin: Body (8688f9f0 / c0975bbf) + range-scoped conditional skip on Part4 (579862b0)
+            // with `match_first_index = 0` and multiple `if` guards (KB-057).
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [Constants]
+                global persist $HidePart = 0
+
+                [KeyTogglePart]
+                key = /
+                type = cycle
+                $HidePart = 0, 1, 2
+
+                [TextureOverride_VB_Pos]
+                hash = 8688f9f0
+                vb0 = ResourcePos
+                vb2 = ResourceBlend
+                handling = skip
+                if DRAW_TYPE == 1
+                    draw = 3, 0
+                endif
+
+                [TextureOverride_VB_Tc]
+                hash = a41c9122
+                vb1 = ResourceTc
+
+                [TextureOverride_IB_Body]
+                hash = c0975bbf
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIb
+                Resource\ZZMI\Diffuse = ref ResourceBodyD
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [TextureOverride_HidePart4_Range]
+                hash = 579862b0
+                match_first_index = 0
+                if $HidePart == 1
+                    handling = skip
+                endif
+                if $HidePart == 2
+                    handling = skip
+                endif
+
+                [ResourcePos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceTc]
+                type = Buffer
+                stride = 24
+                filename = tc.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceBodyD]
+                filename = body_d.dds
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            var skipSec = System.Text.RegularExpressions.Regex.Match(
+                portIni,
+                @"^\[TextureOverride_Part4_[^\]]*Draw\]\r?\n(?<body>.*?)(?=^\[|\z)",
+                System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.Singleline);
+            Assert.True(skipSec.Success, $"Expected Part4 Draw section in port_v2.ini:\n{portIni}");
+            var secBody = skipSec.Groups["body"].Value;
+            Assert.Contains("if $HidePart == 1", secBody, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("if $HidePart == 2", secBody, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("    handling = skip", secBody, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotMatch(new System.Text.RegularExpressions.Regex(@"^handling\s*=\s*skip\b", System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.IgnoreCase), secBody);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void V4Converter_PreservesSpacedCommandListDraws_AcrossMultiIniFlattening()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"v4_spaced_cmdlist_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "mod");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extracted");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "blend.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(srcDir, "tc.buf"), new byte[3 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), new byte[3 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_d.dds"), CreateMinimalDdsBytes());
+
+            // Multi-INI mod with colliding `$active0` (forces NamespaceResolver flattening) and spaces in
+            // CommandList section names (`CommandList_IB_My Mod_Body_Component1`, KB-063).
+            File.WriteAllText(Path.Combine(srcDir, "My Mod.ini"), """
+                [Constants]
+                global $active0
+                global persist $swap0 = 0
+
+                [Present]
+                post $active0 = 0
+
+                [KeySwap0]
+                condition = $active0 == 1
+                key = 8
+                type = cycle
+                $swap0 = 0, 1
+
+                [TextureOverride_VB_Pos]
+                hash = 8688f9f0
+                vb0 = ResourcePos
+                vb2 = ResourceBlend
+                handling = skip
+                draw = 3, 0
+                $active0 = 1
+
+                [TextureOverride_VB_Tc]
+                hash = a41c9122
+                vb1 = ResourceTc
+
+                [TextureOverride_IB_My Mod_Body_Component1]
+                hash = c0975bbf
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIb
+                Resource\ZZMI\Diffuse = ref ResourceBodyD
+                run = CommandList\ZZMI\SetTextures
+                run = CommandList_IB_My Mod_Body_Component1
+
+                [CommandList_IB_My Mod_Body_Component1]
+                if $swap0 == 0
+                    drawindexed = 3, 0, 0
+                endif
+
+                [ResourcePos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceTc]
+                type = Buffer
+                stride = 24
+                filename = tc.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceBodyD]
+                filename = body_d.dds
+                """, Encoding.UTF8);
+
+            // Second INI with colliding `global $active0` to trigger NamespaceResolver multi-INI flattening.
+            File.WriteAllText(Path.Combine(srcDir, "My Mod_Tex.ini"), """
+                [Constants]
+                global $active0
+                [Present]
+                post $active0 = 0
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            Assert.Contains("TextureOverride_PreSkin_Body", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("drawindexed = 3, 0, 0", portIni, StringComparison.OrdinalIgnoreCase);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void V4Converter_PreservesKeyAndCommandList_WhenHelpIniNotificationCoexistsWithStateUpdates()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"v4_helpini_state_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "mod");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extracted");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "blend.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(srcDir, "tc.buf"), new byte[3 * 24]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), new byte[3 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_d.dds"), CreateMinimalDdsBytes());
+
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [Constants]
+                global $active = 0
+                global $creditinfo = 0
+                global persist $outfit = 0
+                global persist $Top = 0
+
+                [Present]
+                post $active = 0
+                if $creditinfo == 0 && $active == 1
+                    run = CommandListCreditInfo
+                endif
+
+                [KeyOutfitNext]
+                condition = $active == 1
+                key = alt .
+                run = CommandListCycleOutfitNext
+
+                [CommandListCreditInfo]
+                pre Resource\ShaderFixes\help.ini\Notification = ResourceCreditInfo
+                pre run = CustomShader\ShaderFixes\help.ini\FormatText
+                pre $\ShaderFixes\help.ini\notification_timeout = time + 5.0
+                $creditinfo = 1
+
+                [CommandListCycleOutfitNext]
+                if $outfit == 0
+                    $outfit = 1
+                else
+                    $outfit = 0
+                endif
+                run = CommandListApplyOutfit
+
+                [CommandListApplyOutfit]
+                if $outfit == 0
+                    $Top = 0
+                    pre Resource\ShaderFixes\help.ini\Notification = ResourceOutfit0Info
+                    pre run = CustomShader\ShaderFixes\help.ini\FormatText
+                    pre $\ShaderFixes\help.ini\notification_timeout = time + 2.0
+                elif $outfit == 1
+                    $Top = 1
+                    pre Resource\ShaderFixes\help.ini\Notification = ResourceOutfit1Info
+                    pre run = CustomShader\ShaderFixes\help.ini\FormatText
+                    pre $\ShaderFixes\help.ini\notification_timeout = time + 2.0
+                endif
+
+                [TextureOverride_VB_Pos]
+                hash = 8688f9f0
+                vb0 = ResourcePos
+                vb2 = ResourceBlend
+                handling = skip
+                if DRAW_TYPE == 1
+                    draw = 3, 0
+                    $active = 1
+                endif
+
+                [TextureOverride_VB_Tc]
+                hash = a41c9122
+                vb1 = ResourceTc
+
+                [TextureOverride_IB_Body]
+                hash = c0975bbf
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIb
+                Resource\ZZMI\Diffuse = ref ResourceBodyD
+                run = CommandList\ZZMI\SetTextures
+                if $Top == 0
+                    drawindexed = 3, 0, 0
+                endif
+
+                [ResourceCreditInfo]
+                type = Buffer
+                data = "Credit"
+                [ResourceOutfit0Info]
+                type = Buffer
+                data = "Outfit 0"
+                [ResourceOutfit1Info]
+                type = Buffer
+                data = "Outfit 1"
+                [ResourcePos]
+                type = Buffer
+                stride = 40
+                filename = pos.buf
+                [ResourceBlend]
+                type = Buffer
+                stride = 32
+                filename = blend.buf
+                [ResourceTc]
+                type = Buffer
+                stride = 24
+                filename = tc.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceBodyD]
+                filename = body_d.dds
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            Assert.Contains("[KeyOutfitNext]", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[CommandListCycleOutfitNext]", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[CommandListApplyOutfit]", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("$Top = 1", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("CommandListCreditInfo", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(@"ShaderFixes\help.ini", portIni, StringComparison.OrdinalIgnoreCase);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void V4Converter_MergesDualSkinConditionalLightMaps_OnSharedIbPart()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"v4_dualskin_cond_lm_{Guid.NewGuid():N}");
+        var srcDir = Path.Combine(tempRoot, "mod");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var extractDir = Path.Combine(tempRoot, "extracted");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(srcDir, "body_pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_blend.buf"), new byte[3 * 32]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body_tc.buf"), new byte[3 * 20]);
+            File.WriteAllBytes(Path.Combine(srcDir, "body.ib"), new byte[3 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "extra_pos.buf"), new byte[3 * 40]);
+            File.WriteAllBytes(Path.Combine(srcDir, "extra_blend.buf"), new byte[3 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "extra_tc.buf"), new byte[3 * 20]);
+            File.WriteAllBytes(Path.Combine(srcDir, "extra.ib"), new byte[3 * 4]);
+            File.WriteAllBytes(Path.Combine(srcDir, "d.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "at5.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "bt5.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "at5a.dds"), CreateMinimalDdsBytes());
+            File.WriteAllBytes(Path.Combine(srcDir, "bt5a.dds"), CreateMinimalDdsBytes());
+
+            // Aria dual-skin robot mod: Form2Body (`046400d3` -> shared DX12 IB `e5209571`) + Form2Extra (`ac9c2ebb`)
+            // with strictly-conditional LightMap overrides for both Dissonance (`263f8811`/`99f9094c`, `$active4 == 1`)
+            // and default robot (`ba534b39`/`a588ea59`, `$active4 == 0`) (KB-064).
+            File.WriteAllText(Path.Combine(srcDir, "mod.ini"), """
+                [Constants]
+                global $active4 = 0
+                global persist $T5 = 0
+
+                [Present]
+                post $active4 = 0
+
+                [KeySwapT5]
+                key = 9
+                type = cycle
+                $T5 = 0, 1
+
+                [TextureOverride_VB_Body_Pos]
+                hash = 608bff86
+                vb0 = ResourceBodyPos
+                vb2 = ResourceBodyBlend
+                handling = skip
+                draw = 3, 0
+
+                [TextureOverride_VB_Body_Tc]
+                hash = b019dae2
+                vb1 = ResourceBodyTc
+
+                [TextureOverride_VB_Extra_Pos]
+                hash = 09998ea7
+                vb0 = ResourceExtraPos
+                vb2 = ResourceExtraBlend
+                handling = skip
+                draw = 3, 0
+
+                [TextureOverride_VB_Extra_Tc]
+                hash = 9f6fa4fe
+                vb1 = ResourceExtraTc
+
+                [TextureOverride_IB_A]
+                hash = ac9c2ebb
+                $active4 = 1
+
+                [TextureOverride_IB_Body]
+                hash = 046400d3
+                match_first_index = 0
+                handling = skip
+                ib = ResourceBodyIb
+                Resource\ZZMI\Diffuse = ref ResourceD
+                run = CommandList\ZZMI\SetTextures
+                drawindexed = 3, 0, 0
+
+                [TextureOverride_IB_Extra]
+                hash = ac9c2ebb
+                match_first_index = 0
+                handling = skip
+                ib = ResourceExtraIb
+                drawindexed = 3, 0, 0
+
+                [TextureOverride_T5a]
+                hash = 263f8811
+                if $T5 == 0 && $active4 == 1
+                    this = ResourceAT5a
+                endif
+                if $T5 == 1 && $active4 == 1
+                    this = ResourceBT5a
+                endif
+
+                [TextureOverride_T5a.1024]
+                hash = 99f9094c
+                if $T5 == 0 && $active4 == 1
+                    this = ResourceAT5a
+                endif
+                if $T5 == 1 && $active4 == 1
+                    this = ResourceBT5a
+                endif
+
+                [TextureOverride_T5b]
+                hash = ba534b39
+                if $T5 == 0 && $active4 == 0
+                    this = ResourceAT5
+                endif
+                if $T5 == 1 && $active4 == 0
+                    this = ResourceBT5
+                endif
+
+                [TextureOverride_T5b.1024]
+                hash = a588ea59
+                if $T5 == 0 && $active4 == 0
+                    this = ResourceAT5
+                endif
+                if $T5 == 1 && $active4 == 0
+                    this = ResourceBT5
+                endif
+
+                [ResourceBodyPos]
+                type = Buffer
+                stride = 40
+                filename = body_pos.buf
+                [ResourceBodyBlend]
+                type = Buffer
+                stride = 32
+                filename = body_blend.buf
+                [ResourceBodyTc]
+                type = Buffer
+                stride = 20
+                filename = body_tc.buf
+                [ResourceBodyIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = body.ib
+                [ResourceExtraPos]
+                type = Buffer
+                stride = 40
+                filename = extra_pos.buf
+                [ResourceExtraBlend]
+                type = Buffer
+                stride = 4
+                filename = extra_blend.buf
+                [ResourceExtraTc]
+                type = Buffer
+                stride = 20
+                filename = extra_tc.buf
+                [ResourceExtraIb]
+                type = Buffer
+                format = DXGI_FORMAT_R32_UINT
+                filename = extra.ib
+                [ResourceD]
+                filename = d.dds
+                [ResourceAT5]
+                filename = at5.dds
+                [ResourceBT5]
+                filename = bt5.dds
+                [ResourceAT5a]
+                filename = at5a.dds
+                [ResourceBT5a]
+                filename = bt5a.dds
+                """, Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([FindRepoProfilesDirectory()]);
+            var v4 = new V4ConverterService(profileSvc, FindRepoBundledShadersDirectory());
+            var res = v4.ConvertToDx12Zip(
+                srcDir,
+                outZip,
+                new AutoConvertOptions(EngineVersion: ConverterEngineVersion.V4, EnableProfileAutoLearn: false));
+            Assert.True(res.Success, res.Message);
+
+            ZipFile.ExtractToDirectory(outZip, extractDir);
+            var portIniPath = Path.Combine(extractDir, "port_v2.ini");
+            var portIni = File.ReadAllText(portIniPath, Encoding.UTF8);
+
+            var bodyDraw = System.Text.RegularExpressions.Regex.Match(
+                portIni,
+                @"^\[TextureOverride_Form2Body_Form2BodyA_\d+Draw\]\r?\n(?<body>.*?)(?=^\[|\z)",
+                System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.Singleline);
+            Assert.True(bodyDraw.Success, $"Expected Form2BodyA Draw section in port_v2.ini:\n{portIni}");
+            var secBody = bodyDraw.Groups["body"].Value;
+            Assert.Contains("Resource\\PB\\LightMap = ref ResourceAT5a", secBody, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Resource\\PB\\LightMap = ref ResourceBT5a", secBody, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Resource\\PB\\LightMap = ref ResourceAT5", secBody, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Resource\\PB\\LightMap = ref ResourceBT5", secBody, StringComparison.OrdinalIgnoreCase);
+
+            var findings = PortIniValidator.Validate(portIniPath, strictVariables: true);
+            Assert.DoesNotContain(findings, f => string.Equals(f.Severity, "error", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public void V4Converter_DefersTwoStageLiveMorphRetarget_FromSingleStagePreSkinMorphChain()
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), $"v4_livemorph_defer_{Guid.NewGuid():N}");
