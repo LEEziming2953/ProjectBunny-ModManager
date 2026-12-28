@@ -657,4 +657,273 @@ public class CharacterProfileSyncTests
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
         }
     }
+
+    [Fact]
+    public void StaleOrIncompleteRemoteCache_NeverPollutesNewerBundledProfile()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-stale-remote-" + Guid.NewGuid().ToString("N"));
+        var bundledDir = Path.Combine(tmpDir, "bundled");
+        var remoteDir = Path.Combine(tmpDir, "remote");
+        var localDir = Path.Combine(tmpDir, "local");
+        Directory.CreateDirectory(bundledDir);
+        Directory.CreateDirectory(remoteDir);
+        Directory.CreateDirectory(localDir);
+        try
+        {
+            var jsonOpts = new System.Text.Json.JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase };
+
+            File.WriteAllText(Path.Combine(bundledDir, "index.json"), """
+                {
+                  "schemaVersion": 1,
+                  "updatedAt": "2026-12-28T06:13:40+00:00",
+                  "profiles": ["belle.json", "wise.json"]
+                }
+                """, new UTF8Encoding(false));
+
+            var cleanBundledBelle = new ProjectBunny.Core.Models.CharacterProfile(
+                "belle", "铃", ["Belle"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "3.4.0",
+                        [
+                            new ProjectBunny.Core.Models.CharacterPartProfile("Legs", "腿部 (Legs)", "91dbea7b", [new("LegsA", 0, 20610)], KnownDx11Hashes: ["e6afd8d1"]),
+                            new ProjectBunny.Core.Models.CharacterPartProfile("Hair", "头发 (Hair)", "36513718", [new("HairA", 0, 13377)], KnownDx11Hashes: ["aa9ffb85"])
+                        ])
+                ]);
+            File.WriteAllText(Path.Combine(bundledDir, "belle.json"), System.Text.Json.JsonSerializer.Serialize(cleanBundledBelle, jsonOpts), new UTF8Encoding(false));
+
+            // Polluted v2.7.1 remote cache (KB-062: Legs 91dbea7b misnamed Hair with aa9ffb85 + 36513718).
+            var pollutedRemoteBelle = new ProjectBunny.Core.Models.CharacterProfile(
+                "belle", "铃", ["Belle"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "3.4.0",
+                        [
+                            new ProjectBunny.Core.Models.CharacterPartProfile("Hair", "头发 (Hair)", "91dbea7b", [new("HairA", 0, 20610)], KnownDx11Hashes: ["aa9ffb85", "e6afd8d1"], KnownDx12IbHashes: ["91dbea7b", "36513718"]),
+                            new ProjectBunny.Core.Models.CharacterPartProfile("Part3", "配件 (Part3)", "36513718", [new("Part3A", 0, 13377)], KnownDx11Hashes: ["aa9ffb85"])
+                        ])
+                ]);
+            File.WriteAllText(Path.Combine(remoteDir, "belle.json"), System.Text.Json.JsonSerializer.Serialize(pollutedRemoteBelle, jsonOpts), new UTF8Encoding(false));
+
+            var svc = new CharacterProfileService([bundledDir], localDir, remoteDir);
+
+            // Case 1: Older remote sync state (v2.7.1) -> must be ignored.
+            File.WriteAllText(Path.Combine(remoteDir, ".remote-sync-state.json"),
+                """{"updatedAt":"2026-12-27T07:57:09+00:00","syncedAtUtc":"2026-12-27T08:00:00Z","downloadedCount":2}""",
+                new UTF8Encoding(false));
+            var s1 = svc.GetSkin("belle", "default")!;
+            var legs1 = s1.Parts.Single(p => p.Dx12IbHash == "91dbea7b");
+            Assert.Equal("Legs", legs1.PartId);
+            Assert.DoesNotContain("aa9ffb85", legs1.KnownDx11Hashes ?? []);
+            Assert.DoesNotContain("36513718", legs1.KnownDx12IbHashes ?? []);
+
+            // Case 2: Equal timestamp with legacy partial downloadCount (1 < 2) -> must be ignored.
+            File.WriteAllText(Path.Combine(remoteDir, ".remote-sync-state.json"),
+                """{"updatedAt":"2026-12-28T06:13:40+00:00","syncedAtUtc":"2026-12-28T12:58:08Z","downloadedCount":1}""",
+                new UTF8Encoding(false));
+            var s2 = svc.GetSkin("belle", "default")!;
+            Assert.Equal("Legs", s2.Parts.Single(p => p.Dx12IbHash == "91dbea7b").PartId);
+            Assert.DoesNotContain("aa9ffb85", s2.Parts.Single(p => p.Dx12IbHash == "91dbea7b").KnownDx11Hashes ?? []);
+
+            // Case 3: Newer timestamp but incomplete sync (skippedCount > 0) -> must be ignored.
+            File.WriteAllText(Path.Combine(remoteDir, ".remote-sync-state.json"),
+                """{"updatedAt":"2026-12-29T00:00:00+00:00","syncedAtUtc":"2026-12-29T00:01:00Z","downloadedCount":1,"skippedCount":1,"totalCount":2}""",
+                new UTF8Encoding(false));
+            var s3 = svc.GetSkin("belle", "default")!;
+            Assert.Equal("Legs", s3.Parts.Single(p => p.Dx12IbHash == "91dbea7b").PartId);
+            Assert.DoesNotContain("aa9ffb85", s3.Parts.Single(p => p.Dx12IbHash == "91dbea7b").KnownDx11Hashes ?? []);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void NewerCompleteRemoteProfile_ReplacesBuggyBundledSkin_WithoutResurrectingPollutedHashes()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-remote-replace-" + Guid.NewGuid().ToString("N"));
+        var bundledDir = Path.Combine(tmpDir, "bundled");
+        var remoteDir = Path.Combine(tmpDir, "remote");
+        var localDir = Path.Combine(tmpDir, "local");
+        Directory.CreateDirectory(bundledDir);
+        Directory.CreateDirectory(remoteDir);
+        Directory.CreateDirectory(localDir);
+        try
+        {
+            var jsonOpts = new System.Text.Json.JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase };
+
+            File.WriteAllText(Path.Combine(bundledDir, "index.json"), """
+                {
+                  "schemaVersion": 1,
+                  "updatedAt": "2026-12-27T07:57:09+00:00",
+                  "profiles": ["belle.json"]
+                }
+                """, new UTF8Encoding(false));
+
+            var buggyBundledBelle = new ProjectBunny.Core.Models.CharacterProfile(
+                "belle", "铃", ["Belle"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "3.4.0",
+                        [
+                            new ProjectBunny.Core.Models.CharacterPartProfile("Hair", "头发 (Hair)", "91dbea7b", [new("HairA", 0, 20610)], KnownDx11Hashes: ["aa9ffb85", "e6afd8d1"], KnownDx12IbHashes: ["91dbea7b", "36513718"]),
+                            new ProjectBunny.Core.Models.CharacterPartProfile("Part3", "配件 (Part3)", "36513718", [new("Part3A", 0, 13377)], KnownDx11Hashes: ["aa9ffb85"])
+                        ])
+                ]);
+            File.WriteAllText(Path.Combine(bundledDir, "belle.json"), System.Text.Json.JsonSerializer.Serialize(buggyBundledBelle, jsonOpts), new UTF8Encoding(false));
+
+            var fixedRemoteBelle = new ProjectBunny.Core.Models.CharacterProfile(
+                "belle", "铃", ["Belle"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "3.4.0",
+                        [
+                            new ProjectBunny.Core.Models.CharacterPartProfile("Legs", "腿部 (Legs)", "91dbea7b", [new("LegsA", 0, 20610)], KnownDx11Hashes: ["e6afd8d1"]),
+                            new ProjectBunny.Core.Models.CharacterPartProfile("Hair", "头发 (Hair)", "36513718", [new("HairA", 0, 13377)], KnownDx11Hashes: ["aa9ffb85"])
+                        ])
+                ]);
+            File.WriteAllText(Path.Combine(remoteDir, "belle.json"), System.Text.Json.JsonSerializer.Serialize(fixedRemoteBelle, jsonOpts), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(remoteDir, ".remote-sync-state.json"),
+                """{"updatedAt":"2026-12-28T06:13:40+00:00","syncedAtUtc":"2026-12-28T07:00:00Z","downloadedCount":1,"skippedCount":0,"totalCount":1}""",
+                new UTF8Encoding(false));
+
+            var svc = new CharacterProfileService([bundledDir], localDir, remoteDir);
+            var skin = svc.GetSkin("belle", "default")!;
+
+            var legs = skin.Parts.Single(p => p.Dx12IbHash == "91dbea7b");
+            var hair = skin.Parts.Single(p => p.Dx12IbHash == "36513718");
+            Assert.Equal("Legs", legs.PartId);
+            Assert.Contains("e6afd8d1", legs.KnownDx11Hashes!);
+            Assert.DoesNotContain("aa9ffb85", legs.KnownDx11Hashes!);
+            Assert.DoesNotContain("36513718", legs.KnownDx12IbHashes!);
+            Assert.Equal("Hair", hair.PartId);
+            Assert.Contains("aa9ffb85", hair.KnownDx11Hashes!);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task SyncFromRemoteIfUpdatedAsync_DoesNotSealStateOnPartialFailure_AndRetriesToCompletion()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-partial-sync-" + Guid.NewGuid().ToString("N"));
+        var remoteDir = Path.Combine(tmpDir, "remote");
+        var localDir = Path.Combine(tmpDir, "local");
+        Directory.CreateDirectory(remoteDir);
+        Directory.CreateDirectory(localDir);
+        try
+        {
+            const string indexJson = """
+                {
+                  "schemaVersion": 1,
+                  "updatedAt": "2026-12-28T06:13:40+00:00",
+                  "profiles": ["belle.json", "wise.json"]
+                }
+                """;
+            const string belleJson = """{"id":"belle","displayName":"铃","aliases":["Belle"],"skins":[]}""";
+            const string wiseJson = """{"id":"wise","displayName":"哲","aliases":["Wise"],"skins":[]}""";
+
+            var failWise = true;
+            var svc = new CharacterProfileService(
+                searchDirectories: [],
+                userProfilesDirectory: localDir,
+                remoteProfilesDirectory: remoteDir,
+                httpHandlerFactory: (_, _) => new StubHttpHandler(req =>
+                {
+                    var path = req.RequestUri?.AbsolutePath ?? string.Empty;
+                    if (path.EndsWith("index.json", StringComparison.OrdinalIgnoreCase))
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(indexJson, Encoding.UTF8, "application/json") };
+                    if (path.EndsWith("belle.json", StringComparison.OrdinalIgnoreCase))
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(belleJson, Encoding.UTF8, "application/json") };
+                    if (path.EndsWith("wise.json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (failWise) return new HttpResponseMessage(HttpStatusCode.NotFound);
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(wiseJson, Encoding.UTF8, "application/json") };
+                    }
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                }));
+
+            // 1) Partial failure: 1 downloaded, 1 skipped -> Success must be false and state must NOT seal updatedAt.
+            var r1 = await svc.SyncFromRemoteIfUpdatedAsync("https://example.test/profiles/index.json");
+            Assert.False(r1.Success);
+            Assert.Equal(1, r1.DownloadedCount);
+            Assert.Equal(1, r1.SkippedCount);
+
+            // 2) Next startup retries and completes all 2 profiles.
+            failWise = false;
+            var r2 = await svc.SyncFromRemoteIfUpdatedAsync("https://example.test/profiles/index.json");
+            Assert.True(r2.Success);
+            Assert.Equal(2, r2.DownloadedCount);
+            Assert.Equal(0, r2.SkippedCount);
+
+            // 3) Third call sees complete sync state and skips redundant downloads.
+            var r3 = await svc.SyncFromRemoteIfUpdatedAsync("https://example.test/profiles/index.json");
+            Assert.True(r3.Success);
+            Assert.Equal(0, r3.DownloadedCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void LayeredConflictResolution_BundledIndexTimestampBeatsOlderLocalCapture_WhenOfficialSkinOmitsUpdatedAt()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pbmm-cat-ts-" + Guid.NewGuid().ToString("N"));
+        var bundledDir = Path.Combine(tmpDir, "bundled");
+        var localDir = Path.Combine(tmpDir, "local");
+        var remoteDir = Path.Combine(tmpDir, "remote");
+        Directory.CreateDirectory(bundledDir);
+        Directory.CreateDirectory(localDir);
+        try
+        {
+            var jsonOpts = new System.Text.Json.JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase };
+
+            File.WriteAllText(Path.Combine(bundledDir, "index.json"), """
+                {
+                  "schemaVersion": 1,
+                  "updatedAt": "2026-12-28T06:13:40+00:00",
+                  "profiles": ["belle.json"]
+                }
+                """, new UTF8Encoding(false));
+
+            var bundledBelle = new ProjectBunny.Core.Models.CharacterProfile(
+                "belle", "铃", ["Belle"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "3.4.0",
+                        [
+                            new ProjectBunny.Core.Models.CharacterPartProfile("Legs", "腿部 (Legs)", "91dbea7b", [new("LegsA", 0, 20610)], KnownDx11Hashes: ["e6afd8d1"]),
+                            new ProjectBunny.Core.Models.CharacterPartProfile("Hair", "头发 (Hair)", "36513718", [new("HairA", 0, 13377)], KnownDx11Hashes: ["aa9ffb85"])
+                        ])
+                ]);
+            File.WriteAllText(Path.Combine(bundledDir, "belle.json"), System.Text.Json.JsonSerializer.Serialize(bundledBelle, jsonOpts), new UTF8Encoding(false));
+
+            var olderLocalBelle = new ProjectBunny.Core.Models.CharacterProfile(
+                "belle", "铃", ["Belle"],
+                [
+                    new ProjectBunny.Core.Models.CharacterSkinProfile(
+                        "default", "默认皮肤", ["default"], "3.4.0",
+                        [
+                            new ProjectBunny.Core.Models.CharacterPartProfile("Hair", "头发 (Hair)", "91dbea7b", [new("HairA", 0, 20610)], KnownDx11Hashes: ["aa9ffb85", "e6afd8d1"])
+                        ],
+                        UpdatedAt: new DateTimeOffset(2026, 12, 20, 0, 0, 0, TimeSpan.Zero))
+                ]);
+            File.WriteAllText(Path.Combine(localDir, "belle.json"), System.Text.Json.JsonSerializer.Serialize(olderLocalBelle, jsonOpts), new UTF8Encoding(false));
+
+            var svc = new CharacterProfileService([bundledDir], localDir, remoteDir);
+            var skin = svc.GetSkin("belle", "default")!;
+            var legs = skin.Parts.Single(p => p.Dx12IbHash == "91dbea7b");
+            Assert.Equal("Legs", legs.PartId);
+            Assert.DoesNotContain("aa9ffb85", legs.KnownDx11Hashes ?? []);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
 }

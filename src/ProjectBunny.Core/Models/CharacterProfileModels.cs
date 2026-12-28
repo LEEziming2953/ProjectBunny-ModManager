@@ -45,7 +45,8 @@ public sealed record CharacterPartProfile(
     IReadOnlyList<string>? KnownDx12T1Hashes = null,
     string? Dx12Vb1Hash = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? HasCensorSlotOffset = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, TextureSlotLayout>? Dx12SlotLayouts = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, TextureSlotLayout>? Dx12SlotLayouts = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PureTextureFilterIndex = null);
 
 public static class Dx11HashCalculator
 {

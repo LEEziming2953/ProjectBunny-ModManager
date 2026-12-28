@@ -167,12 +167,27 @@ public static class PortIniValidator
             }
         }
 
+        var hasIndependentIndexedOverride = allSections.Any(s =>
+            s.Name.StartsWith("TextureOverride", StringComparison.OrdinalIgnoreCase)
+            && Regex.IsMatch(StripIniComments(s.Body), @"^\s*match_indexed_draw\s*=\s*1\b", RegexOptions.IgnoreCase | RegexOptions.Multiline));
+
         // Check every section for dangling resources, dangling run= targets, undeclared variables,
         // RenderPass compute dispatches, and orphan handling=skip on 3D Draw overrides.
         foreach (var (name, body, _) in allSections)
         {
             if (name.StartsWith("ShaderRegex", StringComparison.OrdinalIgnoreCase))
             {
+                if (hasIndependentIndexedOverride
+                    && !name.Contains('.', StringComparison.Ordinal)
+                    && Regex.IsMatch(StripIniComments(body), @"^\s*(?:pre\s+|post\s+)?[xyzw]\d+\s*=", RegexOptions.IgnoreCase | RegexOptions.Multiline))
+                {
+                    findings.Add(new DiagnosticFinding(
+                        "v3-shaderregex-const-blocks-indexed-draw",
+                        "warning",
+                        $"段 [{name}] 主节包含 IniParams 常量赋值（xN/yN/zN/wN），会关闭 DX12 运行时独立 indexed-draw 快速路径并导致同 PSO 下的 match_indexed_draw = 1 覆盖被跳过。",
+                        name,
+                        "请将 IniParams 常量赋值移至 [Present] 调用的 CommandList 中，让 [ShaderRegex] 主节仅保留 shader_model。"));
+                }
                 continue;
             }
 

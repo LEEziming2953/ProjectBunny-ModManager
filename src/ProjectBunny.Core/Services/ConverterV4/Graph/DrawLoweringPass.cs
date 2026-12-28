@@ -814,6 +814,7 @@ internal static class DrawLoweringPass
                 }
             }
 
+            var useSharedCoreForPt = useSharedCoreFallbackResources && ptPlan.TargetPart.PureTextureFilterIndex is null;
             var ptCtx = CreateSubContext(
                 DrawLoweringMode.PureTexture,
                 ptPlan.TargetPart.TextureSlotMap,
@@ -822,7 +823,7 @@ internal static class DrawLoweringPass
                 copyBlockedResources,
                 uiSavedSlotResources,
                 preservedCbPatch,
-                useSharedCoreFallbackResources,
+                useSharedCoreForPt,
                 ptPlan.TargetSlot,
                 referencedResources,
                 referencedCustomShaders,
@@ -830,7 +831,7 @@ internal static class DrawLoweringPass
                 definedCallables: definedCallables,
                 droppedUndefinedCallables: droppedUndefinedCallables);
             var loweredPt = LowerSection(ptStmts, ptCtx).ToList();
-            if (useSharedCoreFallbackResources && ContainsPbTextureSlotOp(loweredPt))
+            if (useSharedCoreForPt && ContainsPbTextureSlotOp(loweredPt))
             {
                 loweredPt.Add(new SetTexturesFlushOp(CensorHint: ToCensorHint(ptPlan.TargetPart.HasCensorSlotOffset)));
             }

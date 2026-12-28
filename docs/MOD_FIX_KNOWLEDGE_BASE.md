@@ -1334,6 +1334,25 @@
 
 ---
 
+### KB-076：`GameCbCoupled` 自定义 PS 剥离连带丢失静态贴图替换，以及 `ShaderRegex` 与 `match_indexed_draw` 共存约束
+
+- **实机症状**：
+  - `艾尔妲_(韩)`（`Eldreda_Weapon_Color.ini`）等通过「`[TextureOverride(ib)] $flag = 1` → `[ShaderOverride(ps)] checktextureoverride = ib; if $flag ... run = CustomShader`」实现旗帜/特效替换的 DX11 Mod，在 V4 剥离耦合游戏 `cb0/cb1` 的 `CustomShader` 后，连带其中的静态 `.dds` 图案替换（如 `Flag_Stigmata / Augusta / FanArt.dds`）也被一并丢弃。
+  - 若手工叠加颜色 DXIL `[ShaderRegex]`，在主节写 `x54 = ...` 等 `SetShaderConstant` 动作会把运行时 `directTextureChecksOnly` 拉成 `false`，关闭 `psoAllowsIndependentIndexedFastPath`，导致同 PSO 下的 `match_indexed_draw = 1` 图案覆盖被静默跳过；且对已打 DXIL 补丁的 PSO 做裸 `drawindexed` 重放不如 `scope = caller` 派生 PSO 稳定。
+- **根本原因**：
+  1. `UnsupportedEffectPruner` 此前直接整段删除 `GameCbCoupledEffect` `CustomShader`，未抢救其中与 HLSL 无关的纯静态文件 `ps-t0..15 = Resource*` 条件绑定分支。
+  2. 多 pass 共享同一 IB 的特效部件（如艾尔妲旗帜 IB `698b2f58` 共享布层 `f3aeaa57589c8952` 与星层 `43dc43d74fb09647`）需要按专属 `filter_index` 隔离，并以 `scope = caller` 重放以兼容 DXIL 补丁根签名。
+  3. DX12 运行时 `DX12ShaderOverrideIaTargetPlanUtils.h` 将 `[ShaderRegex]` 主节内的 `SetShaderConstant` 判定为 `hasDirectNonTextureEffect = true`，关闭独立 indexed-draw 快速路径。
+- **通用修复方案**：
+  1. `UnsupportedEffectPruner.cs`：新增 `SalvagePrunedGameCbShaderTextureOverrides`，在删除 `GameCbCoupledEffect` `CustomShader` 前，若该段含 `draw = from_caller` 且包含指向静态文件贴图的 `ps-t0..15` 赋值，自动剥离 `ps =` / IniParams / save-restore 临时资源并保留条件分支与前置依赖变量赋值，去重挂载回上游纯 flag 探针 `[TextureOverride]`（记录 `V4_GAMECB_TEX_SALVAGED`）。
+  2. `CharacterProfileModels.cs` / `DrawLoweringPass.cs` / `V4DrawEmitter.cs`：为 `CharacterPartProfile` 新增可选 `PureTextureFilterIndex`；当部件声明专属 `PureTextureFilterIndex` 且皮肤 `shaderFilters` 已注册对应 `filter_index` 时，保留原生 `ps-tN` 槽位、按 `if ps == <idx>` 精准隔离，并使用 `[CustomShader_V4_PureTexCallerDraw_*]`（`scope = caller` + `drawindexed`）重放绘制。
+  3. `PortIniValidator.cs`：新增 `v3-shaderregex-const-blocks-indexed-draw` 静态检查警告，提醒将 `[ShaderRegex]` 主节的 `xN/yN/zN/wN` 赋值移至 `[Present]`。
+  4. `profiles/eldreda.json`：为默认皮肤 `旗子`（`698b2f58`, 3840 indices）补录 `knownDx11Hashes: ["d19943eb"]`、`pureTextureFilterIndex: 91` 及 `shaderFilters` 星层 PS `43dc43d74fb09647`（`filterIndex: 91`）。
+  - 回归单测：`ConverterV4GraphCompilerTests.GameCbCoupledCustomShader_SalvagesStaticPsTextures_AndEmitsCallerScopePureTex`、`ModDiagnosticTests.PortIniValidator_WarnsWhenShaderRegexMainSectionSetsIniParamsWithIndexedDrawOverride`。
+- **适用边界**：所有通过「IB 探针 + `ShaderOverride` `checktextureoverride = ib` + `GameCbCoupled` `CustomShader`（含 `draw = from_caller`）」挂载静态贴图替换的 DX11 Mod，以及所有同时使用 DXIL `[ShaderRegex]` 与 `match_indexed_draw = 1` 的 DX12 Mod。
+
+---
+
 ## 常见误报 / 原生预期行为（非转换器 Bug）
 
 排查新 Mod 时先排除以下已知的 DX11 原生行为或预期降级，避免重复查错：

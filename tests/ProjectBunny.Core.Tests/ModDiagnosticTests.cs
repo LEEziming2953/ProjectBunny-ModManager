@@ -193,6 +193,62 @@ public sealed class ModDiagnosticTests : IDisposable
         Assert.Contains(findings, f => f.Code == "v3-hlsl-compute-sampler" && f.Severity == "error");
     }
 
+    [Fact]
+    public void PortIniValidator_WarnsWhenShaderRegexMainSectionSetsIniParamsWithIndexedDrawOverride()
+    {
+        var modDir = Path.Combine(_tempRoot, "regex_const_warn");
+        Directory.CreateDirectory(modDir);
+
+        var badIni = Path.Combine(modDir, "bad.ini");
+        File.WriteAllText(badIni, """
+            [Constants]
+            global $h = 0.5
+
+            [TextureOverride_Banner]
+            hash = 698b2f58
+            match_indexed_draw = 1
+            handling = skip
+            drawindexed = 3840, 0, 0
+
+            [ShaderRegex_BannerColor]
+            shader_model = ps_6_0
+            x54 = $h
+
+            [ShaderRegex_BannerColor.Pattern]
+            storeOutput
+            """);
+
+        var badFindings = PortIniValidator.Validate(badIni);
+        Assert.Contains(badFindings, f => f.Code == "v3-shaderregex-const-blocks-indexed-draw" && f.Severity == "warning");
+
+        var goodIni = Path.Combine(modDir, "good.ini");
+        File.WriteAllText(goodIni, """
+            [Constants]
+            global $h = 0.5
+
+            [Present]
+            run = CommandList_SetParams
+
+            [CommandList_SetParams]
+            x54 = $h
+
+            [TextureOverride_Banner]
+            hash = 698b2f58
+            match_indexed_draw = 1
+            handling = skip
+            drawindexed = 3840, 0, 0
+
+            [ShaderRegex_BannerColor]
+            shader_model = ps_6_0
+
+            [ShaderRegex_BannerColor.Pattern]
+            storeOutput
+            """);
+
+        var goodFindings = PortIniValidator.Validate(goodIni);
+        Assert.DoesNotContain(goodFindings, f => f.Code == "v3-shaderregex-const-blocks-indexed-draw");
+    }
+
     private static void AddEntry(ZipArchive archive, string name, string content)
     {
         var e = archive.CreateEntry(name);

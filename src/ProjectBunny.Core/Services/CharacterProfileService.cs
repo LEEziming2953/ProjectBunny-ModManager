@@ -90,13 +90,16 @@ public sealed class CharacterProfileService
     private readonly string _remoteProfilesDirectory;
     private readonly string _userProfilesDirectory;
     private readonly string? _legacyUserProfilesDirectory;
+    private readonly Func<string?, string?, HttpMessageHandler>? _httpHandlerFactory;
     private bool _legacyMigrationChecked;
 
     public CharacterProfileService(
         IEnumerable<string>? searchDirectories = null,
         string? userProfilesDirectory = null,
-        string? remoteProfilesDirectory = null)
+        string? remoteProfilesDirectory = null,
+        Func<string?, string?, HttpMessageHandler>? httpHandlerFactory = null)
     {
+        _httpHandlerFactory = httpHandlerFactory;
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (string.IsNullOrWhiteSpace(userProfilesDirectory))
         {
@@ -173,13 +176,24 @@ public sealed class CharacterProfileService
         }
 
         // Layer 2: Read-only remote cache (populated strictly by SyncFromRemote* into profiles-remote/).
-        LoadProfilesFromDirectory(_remoteProfilesDirectory, byId, "remote", isLocalLayer: false);
+        // Skip stale or incomplete remote caches so an older profiles-remote snapshot can never overwrite
+        // or re-pollute newer bundled profiles shipped with an upgraded app.
+        var (bundledUpdatedAt, bundledCount) = ResolveBundledIndexMeta();
+        DateTimeOffset? authoritativeCatalogUpdatedAt = bundledUpdatedAt;
+        if (ShouldLoadRemoteProfilesCache(bundledUpdatedAt, bundledCount, out var remoteUpdatedAt))
+        {
+            LoadProfilesFromDirectory(_remoteProfilesDirectory, byId, "remote", isLocalLayer: false);
+            if (remoteUpdatedAt.HasValue && (!authoritativeCatalogUpdatedAt.HasValue || remoteUpdatedAt.Value > authoritativeCatalogUpdatedAt.Value))
+            {
+                authoritativeCatalogUpdatedAt = remoteUpdatedAt;
+            }
+        }
 
         // Capture authoritative hash ownership map before applying local captures / learned deltas.
         var authoritativeProfiles = byId.ToDictionary(kv => kv.Key, kv => kv.Value.Profile, StringComparer.OrdinalIgnoreCase);
 
         // Layer 3: Writable user-local captures (profiles-local/*.json) merged with deterministic conflict resolution.
-        LoadProfilesFromDirectory(_userProfilesDirectory, byId, "user", isLocalLayer: true);
+        LoadProfilesFromDirectory(_userProfilesDirectory, byId, "user", isLocalLayer: true, authoritativeCatalogUpdatedAt);
 
         // Layer 4: Append-only auto-learned DX11 hash deltas (profiles-local/learned-dx11.json).
         ApplyLearnedDx11Store(byId, authoritativeProfiles);
@@ -205,7 +219,8 @@ public sealed class CharacterProfileService
         string dir,
         Dictionary<string, CharacterProfileEntry> byId,
         string sourceLabel,
-        bool isLocalLayer)
+        bool isLocalLayer,
+        DateTimeOffset? authoritativeCatalogUpdatedAt = null)
     {
         if (!Directory.Exists(dir))
         {
@@ -233,8 +248,10 @@ public sealed class CharacterProfileService
                 if (byId.TryGetValue(profile.Id, out var existing))
                 {
                     var merged = isLocalLayer
-                        ? MergeLocalCaptureWithAuthoritative(existing.Profile, profile)
-                        : MergeProfiles(existing.Profile, profile);
+                        ? MergeLocalCaptureWithAuthoritative(existing.Profile, profile, authoritativeCatalogUpdatedAt)
+                        : (sourceLabel == "remote"
+                            ? ReplaceAuthoritativeProfile(existing.Profile, profile)
+                            : MergeProfiles(existing.Profile, profile));
                     var nextSource = isLocalLayer
                         ? "merged"
                         : (sourceLabel == "remote" ? "remote" : existing.Source);
@@ -250,6 +267,95 @@ public sealed class CharacterProfileService
                 // Skip legacy/non-character-profile JSON files.
             }
         }
+    }
+
+    private (DateTimeOffset? LatestUpdatedAt, int MaxProfileCount) ResolveBundledIndexMeta()
+    {
+        DateTimeOffset? latest = null;
+        var maxCount = 0;
+        foreach (var dir in _bundledDirectories)
+        {
+            var indexPath = Path.Combine(dir, "index.json");
+            if (!File.Exists(indexPath)) continue;
+            try
+            {
+                var json = File.ReadAllText(indexPath, Encoding.UTF8);
+                var (updatedAtStr, entries) = ParseRemoteProfileIndex(json);
+                if (entries.Count > maxCount) maxCount = entries.Count;
+                if (!string.IsNullOrWhiteSpace(updatedAtStr)
+                    && DateTimeOffset.TryParse(updatedAtStr, null, System.Globalization.DateTimeStyles.RoundtripKind, out var parsed)
+                    && (!latest.HasValue || parsed > latest.Value))
+                {
+                    latest = parsed;
+                }
+            }
+            catch
+            {
+                // Ignore unreadable bundled index.json.
+            }
+        }
+        return (latest, maxCount);
+    }
+
+    private RemoteSyncState? TryReadRemoteSyncState()
+    {
+        var statePath = Path.Combine(_remoteProfilesDirectory, RemoteSyncStateFileName);
+        if (!File.Exists(statePath)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<RemoteSyncState>(File.ReadAllText(statePath, Encoding.UTF8), JsonOptions);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private bool ShouldLoadRemoteProfilesCache(
+        DateTimeOffset? bundledUpdatedAt,
+        int bundledCount,
+        out DateTimeOffset? remoteUpdatedAt)
+    {
+        remoteUpdatedAt = null;
+        if (!Directory.Exists(_remoteProfilesDirectory))
+        {
+            return false;
+        }
+
+        var state = TryReadRemoteSyncState();
+        if (state is not null
+            && !string.IsNullOrWhiteSpace(state.UpdatedAt)
+            && DateTimeOffset.TryParse(state.UpdatedAt, null, System.Globalization.DateTimeStyles.RoundtripKind, out var parsedRemote))
+        {
+            remoteUpdatedAt = parsedRemote;
+        }
+
+        // Preserve isolated unit tests / custom directories that have no bundled index.json.
+        if (!bundledUpdatedAt.HasValue)
+        {
+            return state is null || state.SkippedCount == 0;
+        }
+
+        // When bundled profiles are versioned by index.json, only overlay profiles-remote if it represents
+        // a complete sync strictly newer than the bundled catalog.
+        if (state is null || !remoteUpdatedAt.HasValue)
+        {
+            return false;
+        }
+        if (state.SkippedCount > 0)
+        {
+            return false;
+        }
+        if (state.TotalCount > 0 && state.DownloadedCount < state.TotalCount)
+        {
+            return false;
+        }
+        if (state.TotalCount == 0 && bundledCount > 0 && state.DownloadedCount < bundledCount)
+        {
+            return false;
+        }
+
+        return remoteUpdatedAt.Value > bundledUpdatedAt.Value;
     }
 
     public CharacterProfile ImportProfileJson(string jsonPath, string? outputDirectory = null)
@@ -283,7 +389,17 @@ public sealed class CharacterProfileService
 
     private const string RemoteSyncStateFileName = ".remote-sync-state.json";
 
-    private sealed record RemoteSyncState(string? UpdatedAt, DateTimeOffset SyncedAtUtc, int DownloadedCount);
+    private sealed record RemoteSyncState(
+        string? UpdatedAt,
+        DateTimeOffset SyncedAtUtc,
+        int DownloadedCount,
+        int SkippedCount = 0,
+        int TotalCount = 0);
+
+    private HttpMessageHandler CreateRemoteHttpHandler(string? proxyMode, string? httpProxy, TimeSpan? connectTimeout = null) =>
+        _httpHandlerFactory is not null
+            ? _httpHandlerFactory(proxyMode, httpProxy)
+            : NetworkProxyHelper.CreateHttpHandler(proxyMode, httpProxy, connectTimeout: connectTimeout);
 
     public async Task<ProfileSyncResult> SyncFromRemoteIfUpdatedAsync(
         string indexUrl,
@@ -297,12 +413,26 @@ public sealed class CharacterProfileService
         }
 
         var trimmed = indexUrl.Trim();
+        var isDefault = string.Equals(trimmed, AppSettings.DefaultProfileIndexUrl, StringComparison.OrdinalIgnoreCase);
         try
         {
-            return await SyncFromRemoteIfUpdatedSingleAsync(trimmed, httpProxy, ct, proxyMode).ConfigureAwait(false);
+            var primary = await SyncFromRemoteIfUpdatedSingleAsync(trimmed, httpProxy, ct, proxyMode).ConfigureAwait(false);
+            if (primary.Success || !isDefault)
+            {
+                return primary;
+            }
+
+            try
+            {
+                var fallback = await SyncFromRemoteIfUpdatedSingleAsync(AppSettings.FallbackProfileIndexUrl, httpProxy, ct, proxyMode).ConfigureAwait(false);
+                return fallback.Success ? fallback : primary;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return primary;
+            }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException
-            && string.Equals(trimmed, AppSettings.DefaultProfileIndexUrl, StringComparison.OrdinalIgnoreCase))
+        catch (Exception ex) when (ex is not OperationCanceledException && isDefault)
         {
             return await SyncFromRemoteIfUpdatedSingleAsync(AppSettings.FallbackProfileIndexUrl, httpProxy, ct, proxyMode).ConfigureAwait(false);
         }
@@ -314,8 +444,8 @@ public sealed class CharacterProfileService
         CancellationToken ct,
         string? proxyMode)
     {
-        using var handler = NetworkProxyHelper.CreateHttpHandler(proxyMode, httpProxy, connectTimeout: TimeSpan.FromSeconds(10));
-        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
+        using var handler = CreateRemoteHttpHandler(proxyMode, httpProxy, connectTimeout: TimeSpan.FromSeconds(10));
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("ProjectBunnyModManager/1.0");
 
         var indexUri = new Uri(indexUrl.Trim());
@@ -324,6 +454,16 @@ public sealed class CharacterProfileService
         if (entries.Count == 0)
         {
             return new ProfileSyncResult(false, "远端索引不包含任何角色指纹条目。", 0, 0, []);
+        }
+
+        var (bundledUpdatedAt, bundledCount) = ResolveBundledIndexMeta();
+        if (bundledUpdatedAt.HasValue
+            && bundledCount >= entries.Count
+            && !string.IsNullOrWhiteSpace(remoteUpdatedAt)
+            && DateTimeOffset.TryParse(remoteUpdatedAt, null, System.Globalization.DateTimeStyles.RoundtripKind, out var parsedRemote)
+            && parsedRemote <= bundledUpdatedAt.Value)
+        {
+            return new ProfileSyncResult(true, "本地内置角色指纹库已是最新。", 0, 0, []);
         }
 
         var statePath = Path.Combine(_remoteProfilesDirectory, RemoteSyncStateFileName);
@@ -336,9 +476,13 @@ public sealed class CharacterProfileService
                 var prev = JsonSerializer.Deserialize<RemoteSyncState>(File.ReadAllText(statePath, Encoding.UTF8), JsonOptions);
                 var hasCachedProfiles = Directory.EnumerateFiles(_remoteProfilesDirectory, "*.json", SearchOption.TopDirectoryOnly)
                     .Any(IsProfileDataJsonFile);
+                var isComplete = prev is not null
+                    && prev.SkippedCount == 0
+                    && prev.DownloadedCount >= entries.Count
+                    && (prev.TotalCount == 0 || prev.TotalCount >= entries.Count);
                 if (hasCachedProfiles
-                    && prev is not null
-                    && string.Equals(prev.UpdatedAt, remoteUpdatedAt, StringComparison.OrdinalIgnoreCase))
+                    && isComplete
+                    && string.Equals(prev!.UpdatedAt, remoteUpdatedAt, StringComparison.OrdinalIgnoreCase))
                 {
                     return new ProfileSyncResult(true, "本地角色指纹库已是最新。", 0, 0, []);
                 }
@@ -364,12 +508,26 @@ public sealed class CharacterProfileService
         }
 
         var trimmed = indexUrl.Trim();
+        var isDefault = string.Equals(trimmed, AppSettings.DefaultProfileIndexUrl, StringComparison.OrdinalIgnoreCase);
         try
         {
-            return await SyncFromRemoteIndexSingleAsync(trimmed, httpProxy, ct, proxyMode).ConfigureAwait(false);
+            var primary = await SyncFromRemoteIndexSingleAsync(trimmed, httpProxy, ct, proxyMode).ConfigureAwait(false);
+            if (primary.Success || !isDefault)
+            {
+                return primary;
+            }
+
+            try
+            {
+                var fallback = await SyncFromRemoteIndexSingleAsync(AppSettings.FallbackProfileIndexUrl, httpProxy, ct, proxyMode).ConfigureAwait(false);
+                return fallback.Success ? fallback : primary;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return primary;
+            }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException
-            && string.Equals(trimmed, AppSettings.DefaultProfileIndexUrl, StringComparison.OrdinalIgnoreCase))
+        catch (Exception ex) when (ex is not OperationCanceledException && isDefault)
         {
             return await SyncFromRemoteIndexSingleAsync(AppSettings.FallbackProfileIndexUrl, httpProxy, ct, proxyMode).ConfigureAwait(false);
         }
@@ -381,8 +539,8 @@ public sealed class CharacterProfileService
         CancellationToken ct,
         string? proxyMode)
     {
-        using var handler = NetworkProxyHelper.CreateHttpHandler(proxyMode, httpProxy);
-        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(25) };
+        using var handler = CreateRemoteHttpHandler(proxyMode, httpProxy);
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("ProjectBunnyModManager/1.0");
 
         var indexUri = new Uri(indexUrl.Trim());
@@ -451,7 +609,7 @@ public sealed class CharacterProfileService
         Directory.CreateDirectory(_remoteProfilesDirectory);
         var updatedIds = new List<string>();
         var skipped = 0;
-        var gate = new SemaphoreSlim(4, 4);
+        var gate = new SemaphoreSlim(3, 3);
         var lockObj = new object();
 
         var tasks = entries.Select(async entry =>
@@ -468,8 +626,34 @@ public sealed class CharacterProfileService
                 var fileUri = Uri.TryCreate(entry.File, UriKind.Absolute, out var abs)
                     ? abs
                     : new Uri(indexUri, entry.File);
-                var profileJson = await client.GetStringAsync(fileUri, ct).ConfigureAwait(false);
-                var parsed = TryParseCharacterProfile(profileJson);
+
+                string? profileJson = null;
+                for (var attempt = 0; attempt < 3; attempt++)
+                {
+                    try
+                    {
+                        using var resp = await client.GetAsync(fileUri, ct).ConfigureAwait(false);
+                        if (resp.IsSuccessStatusCode)
+                        {
+                            profileJson = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                            break;
+                        }
+
+                        var code = (int)resp.StatusCode;
+                        if (attempt < 2 && (code == 429 || code >= 500 || code == 408))
+                        {
+                            await Task.Delay(attempt == 0 ? 350 : 1000, ct).ConfigureAwait(false);
+                            continue;
+                        }
+                        break;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException && attempt < 2)
+                    {
+                        await Task.Delay(attempt == 0 ? 350 : 1000, ct).ConfigureAwait(false);
+                    }
+                }
+
+                var parsed = profileJson is not null ? TryParseCharacterProfile(profileJson) : null;
                 if (parsed is null)
                 {
                     Interlocked.Increment(ref skipped);
@@ -492,6 +676,10 @@ public sealed class CharacterProfileService
                     updatedIds.Add(id);
                 }
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch
             {
                 Interlocked.Increment(ref skipped);
@@ -504,25 +692,31 @@ public sealed class CharacterProfileService
 
         await Task.WhenAll(tasks).ConfigureAwait(false);
 
-        var ok = updatedIds.Count > 0;
-        if (ok)
+        var complete = updatedIds.Count > 0 && skipped == 0;
+        try
         {
-            try
-            {
-                var statePath = Path.Combine(_remoteProfilesDirectory, RemoteSyncStateFileName);
-                var state = new RemoteSyncState(remoteUpdatedAt, DateTimeOffset.UtcNow, updatedIds.Count);
-                File.WriteAllText(statePath, JsonSerializer.Serialize(state, JsonOptions), new UTF8Encoding(false));
-            }
-            catch
-            {
-                // Non-fatal state write error.
-            }
+            var statePath = Path.Combine(_remoteProfilesDirectory, RemoteSyncStateFileName);
+            var state = new RemoteSyncState(
+                UpdatedAt: complete ? remoteUpdatedAt : null,
+                SyncedAtUtc: DateTimeOffset.UtcNow,
+                DownloadedCount: updatedIds.Count,
+                SkippedCount: skipped,
+                TotalCount: entries.Count);
+            var tmpState = $"{statePath}.{Guid.NewGuid():N}.tmp";
+            File.WriteAllText(tmpState, JsonSerializer.Serialize(state, JsonOptions), new UTF8Encoding(false));
+            File.Move(tmpState, statePath, overwrite: true);
+        }
+        catch
+        {
+            // Non-fatal state write error.
         }
 
-        var msg = ok
-            ? $"已从远端同步 {updatedIds.Count} 份角色皮肤指纹（跳过 {skipped} 份）。"
-            : $"同步失败：未能下载到有效的角色指纹（跳过 {skipped} 份）。";
-        return new ProfileSyncResult(ok, msg, updatedIds.Count, skipped, updatedIds);
+        var msg = complete
+            ? $"已从远端同步 {updatedIds.Count} 份角色皮肤指纹（跳过 0 份）。"
+            : updatedIds.Count > 0
+                ? $"远端同步未完整完成：仅下载 {updatedIds.Count}/{entries.Count} 份（失败/跳过 {skipped} 份），已保留重试标记以避免旧缓存污染。"
+                : $"同步失败：未能下载到有效的角色指纹（跳过 {skipped} 份）。";
+        return new ProfileSyncResult(complete, msg, updatedIds.Count, skipped, updatedIds);
     }
 
     public CharacterProfile? GetProfile(string characterIdOrAlias)
@@ -1158,6 +1352,43 @@ public sealed class CharacterProfileService
             return null;
         }
         return profile;
+    }
+
+    /// <summary>
+    /// Replaces matching skins from an older official bundled snapshot with a strictly newer official
+    /// remote snapshot without resurrecting deleted or de-polluted hashes via union merge.
+    /// </summary>
+    private static CharacterProfile ReplaceAuthoritativeProfile(CharacterProfile olderOfficial, CharacterProfile newerOfficial)
+    {
+        var skins = olderOfficial.Skins.ToList();
+        foreach (var skin in newerOfficial.Skins)
+        {
+            var fresh = EnsureSkinDx12History(skin);
+            var idx = skins.FindIndex(s => s.SkinId.Equals(skin.SkinId, StringComparison.OrdinalIgnoreCase));
+            if (idx >= 0)
+            {
+                skins[idx] = fresh;
+            }
+            else
+            {
+                skins.Add(fresh);
+            }
+        }
+
+        var aliases = newerOfficial.Aliases
+            .Concat(olderOfficial.Aliases)
+            .Where(a => !string.IsNullOrWhiteSpace(a))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return CanonicalizeProfile(olderOfficial with
+        {
+            DisplayName = string.IsNullOrWhiteSpace(newerOfficial.DisplayName) ? olderOfficial.DisplayName : newerOfficial.DisplayName,
+            DisplayNameEn = string.IsNullOrWhiteSpace(newerOfficial.DisplayNameEn) ? olderOfficial.DisplayNameEn : newerOfficial.DisplayNameEn,
+            Aliases = aliases,
+            Skins = skins,
+            SharedShaderFilters = newerOfficial.SharedShaderFilters ?? olderOfficial.SharedShaderFilters
+        });
     }
 
     private static CharacterProfile MergeProfiles(CharacterProfile baseProfile, CharacterProfile overlay)
@@ -1886,7 +2117,8 @@ public sealed class CharacterProfileService
     /// </summary>
     internal static CharacterProfile MergeLocalCaptureWithAuthoritative(
         CharacterProfile authoritativeProfile,
-        CharacterProfile localProfile)
+        CharacterProfile localProfile,
+        DateTimeOffset? authoritativeCatalogUpdatedAt = null)
     {
         var (authOwners, authVbAndTex) = BuildAuthoritativeHashOwnership(authoritativeProfile);
         var localSkinsById = localProfile.Skins.ToDictionary(s => s.SkinId, StringComparer.OrdinalIgnoreCase);
@@ -1904,6 +2136,7 @@ public sealed class CharacterProfileService
 
             var sanitizedLocal = SanitizeLocalSkinAgainstAuthoritative(localSkin, authOwners, authVbAndTex);
             var verCmp = CompareGameVersion(sanitizedLocal.GameVersion, authSkin.GameVersion);
+            var effectiveAuthUpdatedAt = authSkin.UpdatedAt ?? authoritativeCatalogUpdatedAt;
             bool localWins;
             if (verCmp != 0)
             {
@@ -1913,9 +2146,9 @@ public sealed class CharacterProfileService
             {
                 localWins = true;
             }
-            else if (sanitizedLocal.UpdatedAt.HasValue && authSkin.UpdatedAt.HasValue)
+            else if (sanitizedLocal.UpdatedAt.HasValue && effectiveAuthUpdatedAt.HasValue)
             {
-                localWins = sanitizedLocal.UpdatedAt.Value > authSkin.UpdatedAt.Value;
+                localWins = sanitizedLocal.UpdatedAt.Value > effectiveAuthUpdatedAt.Value;
             }
             else if (sanitizedLocal.UpdatedAt.HasValue)
             {

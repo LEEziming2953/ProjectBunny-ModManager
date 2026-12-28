@@ -108,6 +108,7 @@ public class AppUpdateServiceTests
         Assert.Contains("'D:\\Games\\Mod Manager'", script);
         Assert.Contains("$waitPid = 1234", script);
         Assert.Contains("--post-upgrade", script);
+        Assert.Contains("$copyFolders = @('runtime', 'profiles', 'bundled-skills')", script);
     }
 
     [Fact]

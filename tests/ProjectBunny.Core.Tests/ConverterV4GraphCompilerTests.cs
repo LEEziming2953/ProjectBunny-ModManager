@@ -8285,6 +8285,150 @@ public sealed class ConverterV4GraphCompilerTests
         }
     }
 
+    [Fact]
+    public void GameCbCoupledCustomShader_SalvagesStaticPsTextures_AndEmitsCallerScopePureTex()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"pb_v4_gamecb_salvage_{Guid.NewGuid():N}");
+        var modDir = Path.Combine(tempRoot, "mod");
+        var outZip = Path.Combine(tempRoot, "out.zip");
+        var fakeShaders = Path.Combine(tempRoot, "shaders");
+        Directory.CreateDirectory(modDir);
+        Directory.CreateDirectory(fakeShaders);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_dx12.cso"), new byte[] { 0x44, 0x58, 0x42, 0x43 });
+            File.WriteAllBytes(Path.Combine(fakeShaders, "generic_lbs_skin_raw40_dx12.cso"), new byte[] { 0x44, 0x58, 0x42, 0x43 });
+            File.WriteAllBytes(Path.Combine(modDir, "BannerAlt1.dds"), new byte[] { 0x44, 0x44, 0x53, 0x20, 0x7C, 0, 0, 0 });
+            File.WriteAllBytes(Path.Combine(modDir, "BannerAlt2.dds"), new byte[] { 0x44, 0x44, 0x53, 0x20, 0x7C, 0, 0, 0 });
+
+            const string gameCbPsHlsl = """
+                cbuffer cb0 : register(b0) { float4 cb0[16]; }
+                cbuffer cb1 : register(b1) { float4 cb1[16]; }
+                Texture2D<float4> t3 : register(t3);
+                SamplerState s3_s : register(s3);
+                float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_Target0
+                {
+                    return t3.Sample(s3_s, uv) * cb0[0] * cb1[0];
+                }
+                """;
+            File.WriteAllText(Path.Combine(modDir, "banner_ps.hlsl"), gameCbPsHlsl, Encoding.UTF8);
+
+            const string modIni = """
+                [Constants]
+                global $probe_flag = 0
+                global $dress_active = 1
+                global $fd_on = 0
+                global persist $design = 1
+
+                [TextureOverrideBannerProbe]
+                hash = deadbeef
+                $probe_flag = 1
+
+                [ShaderOverrideBannerStar]
+                hash = 9048b1913a9b1adc
+                $probe_flag = 0
+                checktextureoverride = ib
+                $fd_on = 0
+                $fd_on = $dress_active
+                if $probe_flag == 1 && $design > 0
+                    run = CustomShaderBannerStar
+                    handling = skip
+                endif
+                $probe_flag = 0
+
+                [CustomShaderBannerStar]
+                ps = banner_ps.hlsl
+                x54 = 0.5
+                if $fd_on == 1 && $design > 0
+                    ResourceSavedT3 = ref ps-t3
+                    if $design == 1
+                        ps-t3 = ResourceBannerAlt1
+                    elif $design == 2
+                        ps-t3 = ResourceBannerAlt2
+                    endif
+                endif
+                draw = from_caller
+                if $fd_on == 1 && $design > 0
+                    ps-t3 = ref ResourceSavedT3
+                endif
+                x54 = 0
+
+                [ResourceSavedT3]
+
+                [ResourceBannerAlt1]
+                filename = BannerAlt1.dds
+
+                [ResourceBannerAlt2]
+                filename = BannerAlt2.dds
+                """;
+            File.WriteAllText(Path.Combine(modDir, "mod.ini"), modIni, Encoding.UTF8);
+
+            var syntheticProfile = new CharacterProfile(
+                "synth-banner",
+                "SynthBanner",
+                ["SynthBanner"],
+                [
+                    new CharacterSkinProfile(
+                        "default",
+                        "Default",
+                        ["default"],
+                        "3.4.0",
+                        [
+                            new CharacterPartProfile(
+                                "Banner",
+                                "Banner",
+                                "12345678",
+                                [new PartDrawRange("BannerA", 0, 3840, 1)],
+                                KnownDx11Hashes: ["deadbeef"],
+                                KnownDx12IbHashes: ["12345678"],
+                                PureTextureFilterIndex: 91)
+                        ],
+                        ShaderFilters:
+                        [
+                            new CharacterShaderFilterProfile("ShaderOverride_PS_BannerStar", "43dc43d74fb09647", 91, "Banner star pass")
+                        ])
+                ]);
+
+            var profileDir = Path.Combine(tempRoot, "profiles");
+            Directory.CreateDirectory(profileDir);
+            File.WriteAllText(
+                Path.Combine(profileDir, "synth-banner.json"),
+                System.Text.Json.JsonSerializer.Serialize(syntheticProfile, new System.Text.Json.JsonSerializerOptions
+                {
+                    PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+                    WriteIndented = true
+                }),
+                Encoding.UTF8);
+
+            var profileSvc = new CharacterProfileService([profileDir]);
+            var converter = new V4ConverterService(profileSvc, fakeShaders);
+            var result = converter.ConvertToDx12Zip(modDir, outZip, new AutoConvertOptions(CharacterOverride: "synth-banner", SkinOverride: "default"));
+
+            Assert.True(result.Success, result.Message);
+            using var zip = ZipFile.OpenRead(outZip);
+            Assert.NotNull(zip.GetEntry("PortTextures/BannerAlt1.dds"));
+            Assert.NotNull(zip.GetEntry("PortTextures/BannerAlt2.dds"));
+            using var sr = new StreamReader(zip.GetEntry("port_v2.ini")!.Open(), Encoding.UTF8);
+            var portIni = sr.ReadToEnd();
+
+            Assert.Contains("[ShaderOverride_PS_BannerStar]", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("filter_index = 91", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("hash = 12345678", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("if ps == 91", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ps-t3 = ResourceBannerAlt1", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("ps-t3 = ResourceBannerAlt2", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("run = CustomShader_V4_PureTexCallerDraw_", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("scope = caller", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("drawindexed = 3840, 0, 0", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("[CustomShaderBannerStar]", portIni, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ResourceSavedT3", portIni, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
     private static string FindRepoProfilesDirectory()
     {
         foreach (var seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })

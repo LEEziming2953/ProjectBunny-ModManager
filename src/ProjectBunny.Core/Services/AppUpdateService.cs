@@ -489,7 +489,7 @@ if (-not (Test-Path -LiteralPath $dstDir)) {
     New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
 }
 
-$copyFolders = @('runtime', 'bundled-skills')
+$copyFolders = @('runtime', 'profiles', 'bundled-skills')
 foreach ($folder in $copyFolders) {
     $srcSub = Join-Path $srcDir $folder
     if (Test-Path -LiteralPath $srcSub) {

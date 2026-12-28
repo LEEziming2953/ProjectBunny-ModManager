@@ -668,10 +668,23 @@ internal static class V4DrawEmitter
                             || callsPbHelper
                             || ptText.Contains(@"Resource\PB\", StringComparison.OrdinalIgnoreCase);
             var isFacePart = part.PartId.Equals("Face", StringComparison.OrdinalIgnoreCase);
+            var dedicatedPtFilterIndex = part.PureTextureFilterIndex is int ptFi
+                && skin.ShaderFilters?.Any(f => f.FilterIndex == ptFi) == true
+                ? ptFi
+                : (int?)null;
 
             void EmitPureTexBody(StringBuilder dst)
             {
-                if (options.UseSharedCoreFallbackResources && hasPbSlot)
+                if (dedicatedPtFilterIndex is int dedicatedFi)
+                {
+                    dst.AppendLine($"if ps == {dedicatedFi}");
+                    foreach (var line in ptText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        dst.AppendLine("    " + line);
+                    }
+                    dst.AppendLine("endif");
+                }
+                else if (options.UseSharedCoreFallbackResources && hasPbSlot)
                 {
                     dst.AppendLine(ptText);
                     if (!hasSetTextures)
@@ -717,6 +730,7 @@ internal static class V4DrawEmitter
 
             if (availableRanges.Count > 0)
             {
+                var callerDrawStubIdx = 0;
                 foreach (var rng in availableRanges)
                 {
                     if (IsSharedUnitQuadRange(part, rng))
@@ -730,6 +744,14 @@ internal static class V4DrawEmitter
                     EmitDrawMatchHeaders(bodySb, part, rng);
                     if (allowDup) bodySb.AppendLine("allow_duplicate_hash = true");
 
+                    string? callerDrawCsName = null;
+                    if (!hasConditionalSkip && dedicatedPtFilterIndex is not null)
+                    {
+                        callerDrawStubIdx++;
+                        var safeSubStub = Regex.Replace(rng.SubpartName ?? $"R{rng.FirstIndex}", @"[^A-Za-z0-9_]", "_");
+                        callerDrawCsName = $"CustomShader_V4_PureTexCallerDraw_{ptIdx}_{callerDrawStubIdx}_{safeSubStub}";
+                    }
+
                     var execSb = new StringBuilder();
                     if (!hasConditionalSkip) execSb.AppendLine("handling = skip");
                     foreach (var flag in plan.LegacyMatch.ActiveFlagsToInject) execSb.AppendLine($"{flag} = 1");
@@ -739,7 +761,17 @@ internal static class V4DrawEmitter
                         foreach (var fl in extraPtFlags) execSb.AppendLine(fl);
                     }
                     EmitPureTexBody(execSb);
-                    if (!hasConditionalSkip) execSb.AppendLine($"drawindexed = {rng.IndexCount}, {rng.FirstIndex}, 0");
+                    if (!hasConditionalSkip)
+                    {
+                        if (callerDrawCsName is not null)
+                        {
+                            execSb.AppendLine($"run = {callerDrawCsName}");
+                        }
+                        else
+                        {
+                            execSb.AppendLine($"drawindexed = {rng.IndexCount}, {rng.FirstIndex}, 0");
+                        }
+                    }
 
                     if (needsSkinActiveGuard)
                     {
@@ -755,6 +787,14 @@ internal static class V4DrawEmitter
                         bodySb.Append(execSb);
                     }
                     bodySb.AppendLine();
+
+                    if (callerDrawCsName is not null)
+                    {
+                        bodySb.AppendLine($"[{callerDrawCsName}]");
+                        bodySb.AppendLine("scope = caller");
+                        bodySb.AppendLine($"drawindexed = {rng.IndexCount}, {rng.FirstIndex}, 0");
+                        bodySb.AppendLine();
+                    }
                 }
             }
             else if (!part.Ranges.Any(r => r.IndexCount > 0))
