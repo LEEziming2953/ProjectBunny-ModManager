@@ -82,3 +82,4 @@
 ## 六、构建与测试
 
 - [BUILD.md](BUILD.md) — 从源码构建、运行测试与发布打包
+- [BUILD.en.md](BUILD.en.md) — Build / test / publish from source (English)
