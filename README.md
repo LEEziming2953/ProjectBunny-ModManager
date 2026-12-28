@@ -158,7 +158,7 @@ dotnet test ProjectBunnyModManager.sln
 dotnet publish src/ProjectBunny.Cli/ProjectBunny.Cli.csproj -c Release -o publish --no-self-contained
 dotnet publish src/ProjectBunny.App/ProjectBunny.App.csproj -c Release -o publish --no-self-contained
 ```
-
+更完整的构建、测试与排障说明见 [docs/BUILD.md](docs/BUILD.md)。
 ---
 
 ## 致谢
